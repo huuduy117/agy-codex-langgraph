@@ -315,4 +315,90 @@ describe("Workflow HTTP/SSE bridge server", () => {
     });
     expect(badPathRes.status).toBe(400);
   });
+
+  it("persists per-run codexSandbox and agentTimeoutMs overrides and syncs prior checkpointed state when a later node throws", async () => {
+    const srv = await startTestServer({
+      adapterFactory: () => ({
+        agy: {
+          name: "CrashingReviewAgy",
+          async plan() {
+            return {
+              steps: ["Step 1"],
+              allowedFiles: ["src/a.ts"],
+              acceptanceCriteria: ["Passes"],
+            };
+          },
+          async review() {
+            throw new Error("Simulated reviewer crash after verify");
+          },
+        },
+        codex: {
+          name: "OkCodex",
+          async execute() {
+            return {
+              status: "COMPLETED",
+              summary: "Edited src/a.ts",
+              modifiedFiles: ["src/a.ts"],
+            };
+          },
+        },
+        verifier: {
+          async captureBaseline() {
+            return { headCommit: "abc123", entries: {} };
+          },
+          async verify() {
+            return {
+              diff: "diff --git a/src/a.ts b/src/a.ts\n+const ok = true;",
+              verifyResult: {
+                passed: true,
+                exitCode: 0,
+                summary: "All checks passed",
+                rawErrorTail: "",
+                outOfScopeFiles: [],
+              },
+            };
+          },
+        },
+      }),
+    });
+
+    const createRes = await fetch(`${srv.baseUrl}/api/runs`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        task: "Verify state sync on crash",
+        dryRun: true,
+        autoApprovePlan: true,
+        codexSandbox: "danger-full-access",
+        agentTimeoutMs: 480_000,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      threadId: string;
+      run: { codexSandbox: string; agentTimeoutMs: number };
+    };
+    expect(created.run.codexSandbox).toBe("danger-full-access");
+    expect(created.run.agentTimeoutMs).toBe(480_000);
+
+    const failed = await waitForRunStatus(srv.baseUrl, created.threadId, ["failed"]);
+    const fullRes = await fetch(`${srv.baseUrl}/api/runs/${created.threadId}`);
+    const full = (await fullRes.json()) as {
+      errorMessage: string | null;
+      state: {
+        iteration: number;
+        diff: string;
+        codexResult: { summary: string } | null;
+        verifyResult: { passed: boolean; summary: string } | null;
+      };
+    };
+
+    expect(failed.runStatus).toBe("failed");
+    expect(full.errorMessage).toContain("Simulated reviewer crash after verify");
+    // Prior checkpointed state from codex_worker and verify_node MUST be synced even though agy_reviewer threw
+    expect(full.state.iteration).toBe(1);
+    expect(full.state.codexResult?.summary).toBe("Edited src/a.ts");
+    expect(full.state.verifyResult?.passed).toBe(true);
+    expect(full.state.diff).toContain("+const ok = true;");
+  });
 });

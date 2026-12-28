@@ -1,5 +1,15 @@
 export type DryRunScenario = "approve" | "revise" | "escalate";
 
+export type CodexSandboxMode =
+  | "read-only"
+  | "workspace-write"
+  | "danger-full-access";
+
+export interface RuntimeSettingsDraft {
+  codexSandbox: CodexSandboxMode | "";
+  agentTimeoutMs: number | "";
+}
+
 export type EffortLevel = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export type AgentKey = "agyPlanner" | "codexWorker" | "agyReviewer";
@@ -207,6 +217,8 @@ export interface RunSnapshot {
   dryRunScenario: DryRunScenario;
   autoApprovePlan: boolean;
   maxIterations: number;
+  codexSandbox?: CodexSandboxMode;
+  agentTimeoutMs?: number;
   verifyCommands?: string[];
   agentConfigs?: ResolvedRunAgentConfigs;
   runStatus: RunLifecycleStatus;
@@ -228,6 +240,7 @@ export interface HealthInfo {
     agyMode: string;
     codexMode: string;
     codexSandbox: string;
+    agentTimeoutMs?: number;
     agyModel?: string | null;
     agyEffort?: string | null;
     codexModel?: string | null;
@@ -245,6 +258,8 @@ export interface CreateRunPayload {
   autoApprovePlan: boolean;
   maxIterations: number;
   stepDelayMs?: number;
+  codexSandbox?: CodexSandboxMode;
+  agentTimeoutMs?: number;
   verifyCommands?: string[];
   agentConfigs?: {
     agyPlanner?: { model?: string; effort?: EffortLevel };

@@ -1,5 +1,6 @@
 import { CheckCircle2, FileWarning, ShieldCheck, XCircle } from "lucide-react";
 import type { RunSnapshot } from "../types";
+import { formatTimeoutShort } from "./AgentConfigControls";
 
 interface RunsViewProps {
   runs: RunSnapshot[];
@@ -84,13 +85,25 @@ export function RunsView({ runs, activeRun, onSelectRun }: RunsViewProps) {
         <div className="stage-card">
           <div className="stage-card-header">
             <span className="stage-card-title">Run configuration snapshot</span>
-            <span
-              className="tag-pill"
-              style={{ fontFamily: "var(--font-mono)" }}
-              title={activeRun.repoPath}
-            >
-              {activeRun.repoPath}
-            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              {activeRun.codexSandbox ? (
+                <span className="tag-pill" style={{ fontFamily: "var(--font-mono)" }}>
+                  {activeRun.codexSandbox}
+                </span>
+              ) : null}
+              {activeRun.agentTimeoutMs ? (
+                <span className="tag-pill tabular">
+                  timeout {formatTimeoutShort(activeRun.agentTimeoutMs)}
+                </span>
+              ) : null}
+              <span
+                className="tag-pill"
+                style={{ fontFamily: "var(--font-mono)" }}
+                title={activeRun.repoPath}
+              >
+                {activeRun.repoPath}
+              </span>
+            </div>
           </div>
           <div className="run-cfg-grid">
             <div className="run-cfg-item">

@@ -11,13 +11,18 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command, MemorySaver } from "@langchain/langgraph";
 import { z } from "zod";
-import { createAdapters } from "./adapters/factory.js";
+import { createAdapters, type CreateAdaptersOptions } from "./adapters/factory.js";
 import type { DryRunScenario } from "./adapters/mockAdapters.js";
 import type {
   AdapterBundle,
   SubprocessRunnerFn,
 } from "./adapters/types.js";
-import { loadEnvConfig, type EnvConfig } from "./config/env.js";
+import {
+  CodexSandboxSchema,
+  loadEnvConfig,
+  type CodexSandboxMode,
+  type EnvConfig,
+} from "./config/env.js";
 import { createWorkflowGraph } from "./graph/workflowGraph.js";
 import type { HumanEscalationInterruptPayload } from "./nodes/humanEscalationNode.js";
 import type { PlanApprovalInterruptPayload } from "./nodes/humanPlanGateNode.js";
@@ -76,6 +81,8 @@ export interface RunSnapshot {
   dryRunScenario: DryRunScenario;
   autoApprovePlan: boolean;
   maxIterations: number;
+  codexSandbox: CodexSandboxMode;
+  agentTimeoutMs: number;
   verifyCommands: string[];
   agentConfigs: ResolvedRunAgentConfigs;
   runStatus: RunLifecycleStatus;
@@ -96,6 +103,10 @@ export interface WorkflowServerOptions {
   staticDir?: string;
   modelCatalogRunner?: SubprocessRunnerFn;
   codexConfigPath?: string;
+  adapterFactory?: (
+    config: EnvConfig,
+    options: CreateAdaptersOptions
+  ) => AdapterBundle;
 }
 
 export interface RunningWorkflowServer {
@@ -114,6 +125,8 @@ const CreateRunRequestSchema = z.object({
   autoApprovePlan: z.boolean().default(false),
   maxIterations: z.number().int().min(1).max(20).optional(),
   stepDelayMs: z.number().int().min(0).max(3000).optional(),
+  codexSandbox: CodexSandboxSchema.optional(),
+  agentTimeoutMs: z.number().int().min(10_000).max(1_800_000).optional(),
   verifyCommands: z.array(z.string().trim().min(1)).max(12).optional(),
   agentConfigs: RunAgentConfigsSchema.optional(),
 });
@@ -441,6 +454,19 @@ export async function createWorkflowServer(
       await session.graph.invoke(input, runConfig);
       await syncGraphSnapshot(session);
     } catch (err) {
+      // Best-effort sync of latest checkpointed state so prior completed steps
+      // (e.g. codex_worker, verify_node, diff, iteration) remain visible in UI after a downstream crash
+      try {
+        const graphState = await session.graph.getState({
+          configurable: { thread_id: session.snapshot.threadId },
+        });
+        if (graphState?.values && typeof graphState.values === "object") {
+          session.snapshot.state = graphState.values as Partial<WorkflowState>;
+        }
+      } catch {
+        // Ignore checkpoint read errors during failure reporting
+      }
+
       session.snapshot.updatedAt = new Date().toISOString();
       session.snapshot.activeNode = null;
 
@@ -481,6 +507,7 @@ export async function createWorkflowServer(
             agyMode: envConfig.agyMode,
             codexMode: envConfig.codexMode,
             codexSandbox: envConfig.codexSandbox,
+            agentTimeoutMs: envConfig.agentTimeoutMs,
             agyModel: envConfig.agyModel ?? null,
             agyEffort: envConfig.agyEffort ?? null,
             codexModel: envConfig.codexModel ?? null,
@@ -582,6 +609,9 @@ export async function createWorkflowServer(
             : rawRepo;
         const repoPath = unquotedRepo || process.cwd();
         const maxIterations = params.maxIterations ?? envConfig.maxIterations;
+        const codexSandbox = params.codexSandbox ?? envConfig.codexSandbox;
+        const agentTimeoutMs =
+          params.agentTimeoutMs ?? envConfig.agentTimeoutMs;
         const verifyCommands =
           params.verifyCommands && params.verifyCommands.length > 0
             ? params.verifyCommands
@@ -620,13 +650,16 @@ export async function createWorkflowServer(
               maxErrorTailChars: envConfig.maxErrorTailChars,
             });
 
+        const buildAdapters = options.adapterFactory ?? createAdapters;
         let rawAdapters;
         try {
-          rawAdapters = createAdapters(envConfig, {
+          rawAdapters = buildAdapters(envConfig, {
             dryRun: params.dryRun,
             scenario: params.dryRunScenario,
             realVerifier,
             agentConfigs: params.agentConfigs,
+            codexSandbox,
+            agentTimeoutMs,
           });
         } catch (err) {
           sendJson(res, 400, {
@@ -645,6 +678,8 @@ export async function createWorkflowServer(
           dryRunScenario: params.dryRunScenario,
           autoApprovePlan: params.autoApprovePlan,
           maxIterations,
+          codexSandbox,
+          agentTimeoutMs,
           verifyCommands,
           agentConfigs: resolvedAgentConfigs,
           runStatus: "running",

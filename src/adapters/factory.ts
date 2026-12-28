@@ -1,4 +1,4 @@
-import type { EnvConfig } from "../config/env.js";
+import type { CodexSandboxMode, EnvConfig } from "../config/env.js";
 import { DeterministicVerifier } from "../verify/verifier.js";
 import { AgyCliAdapter } from "./agyCliAdapter.js";
 import { CodexCliAdapter } from "./codexCliAdapter.js";
@@ -23,6 +23,8 @@ export interface CreateAdaptersOptions {
   scenario?: DryRunScenario;
   realVerifier?: Verifier;
   agentConfigs?: PerAgentOverrides;
+  codexSandbox?: CodexSandboxMode;
+  agentTimeoutMs?: number;
   runner?: SubprocessRunnerFn;
 }
 
@@ -31,6 +33,8 @@ export function createAdapters(
   options: CreateAdaptersOptions = {}
 ): AdapterBundle {
   const scenario = options.scenario ?? "revise";
+  const effectiveTimeoutMs = options.agentTimeoutMs ?? config.agentTimeoutMs;
+  const effectiveCodexSandbox = options.codexSandbox ?? config.codexSandbox;
 
   if (options.dryRun) {
     return {
@@ -64,7 +68,7 @@ export function createAdapters(
         model: plannerModel,
         effort: plannerEffort,
         extraArgs: config.agyExtraArgs,
-        timeoutMs: config.agentTimeoutMs,
+        timeoutMs: effectiveTimeoutMs,
       },
       options.runner
     );
@@ -80,7 +84,7 @@ export function createAdapters(
           model: reviewerModel,
           effort: reviewerEffort,
           extraArgs: config.agyExtraArgs,
-          timeoutMs: config.agentTimeoutMs,
+          timeoutMs: effectiveTimeoutMs,
         },
         options.runner
       );
@@ -96,12 +100,12 @@ export function createAdapters(
     codex = new CodexCliAdapter(
       {
         bin: config.codexBin,
-        sandbox: config.codexSandbox,
+        sandbox: effectiveCodexSandbox,
         approveForMe: config.codexApproveForMe,
         model: codexModel,
         effort: codexEffort,
         extraArgs: config.codexExtraArgs,
-        timeoutMs: config.agentTimeoutMs,
+        timeoutMs: effectiveTimeoutMs,
       },
       options.runner
     );

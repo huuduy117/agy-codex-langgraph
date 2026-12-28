@@ -5,6 +5,7 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
+  Shield,
   Sparkles,
   X,
 } from "lucide-react";
@@ -13,8 +14,11 @@ import type {
   AgentConfigsDraft,
   AgentKey,
   AgentSettingDraft,
+  CodexSandboxMode,
   EffortLevel,
+  HealthInfo,
   ModelCatalog,
+  RuntimeSettingsDraft,
 } from "../types";
 
 export const DEFAULT_EFFORT_OPTIONS: EffortLevel[] = [
@@ -31,6 +35,26 @@ export const EMPTY_AGENT_CONFIGS: AgentConfigsDraft = {
   codexWorker: { model: "", effort: "" },
   agyReviewer: { model: "", effort: "" },
 };
+
+export const EMPTY_RUNTIME_SETTINGS: RuntimeSettingsDraft = {
+  codexSandbox: "",
+  agentTimeoutMs: "",
+};
+
+export const AGENT_TIMEOUT_PRESETS: Array<{ ms: number; label: string }> = [
+  { ms: 180_000, label: "3 min (180s)" },
+  { ms: 300_000, label: "5 min (300s)" },
+  { ms: 480_000, label: "8 min (480s)" },
+  { ms: 600_000, label: "10 min (600s)" },
+  { ms: 900_000, label: "15 min (900s)" },
+  { ms: 1_200_000, label: "20 min (1200s)" },
+];
+
+export function formatTimeoutShort(ms: number | undefined): string {
+  if (!ms || ms <= 0) return "3m";
+  if (ms % 60_000 === 0) return `${ms / 60_000}m`;
+  return `${Math.round(ms / 1000)}s`;
+}
 
 export const AGENT_DISPLAY_META: Record<
   AgentKey,
@@ -75,12 +99,18 @@ export function resolveAgentKeyFromNode(nodeId: string | null): AgentKey | null 
   return null;
 }
 
-export function countCustomAgentOverrides(configs: AgentConfigsDraft): number {
+export function countCustomAgentOverrides(
+  configs: AgentConfigsDraft,
+  runtime?: RuntimeSettingsDraft
+): number {
   let count = 0;
   for (const key of ["agyPlanner", "codexWorker", "agyReviewer"] as const) {
     if (configs[key].model.trim() || configs[key].effort) {
       count++;
     }
+  }
+  if (runtime && (runtime.codexSandbox || runtime.agentTimeoutMs !== "")) {
+    count++;
   }
   return count;
 }
@@ -360,9 +390,12 @@ export function SingleAgentConfigEditor({
 interface AgentConfigModalProps {
   open: boolean;
   configs: AgentConfigsDraft;
+  runtime: RuntimeSettingsDraft;
+  health: HealthInfo | null;
   catalog: ModelCatalog | null;
   refreshing: boolean;
   onChangeAgent: (key: AgentKey, patch: Partial<AgentSettingDraft>) => void;
+  onChangeRuntime: (patch: Partial<RuntimeSettingsDraft>) => void;
   onResetAll: () => void;
   onRefreshModels: () => void;
   onClose: () => void;
@@ -371,9 +404,12 @@ interface AgentConfigModalProps {
 export function AgentConfigModal({
   open,
   configs,
+  runtime,
+  health,
   catalog,
   refreshing,
   onChangeAgent,
+  onChangeRuntime,
   onResetAll,
   onRefreshModels,
   onClose,
@@ -471,6 +507,93 @@ export function AgentConfigModal({
             catalog={catalog}
             onChange={(patch) => onChangeAgent("agyReviewer", patch)}
           />
+
+          <div className="agent-cfg-card" data-testid="runtime-settings-card">
+            <div className="agent-cfg-head">
+              <div className="agent-cfg-title-row">
+                <Shield size={14} strokeWidth={1.7} color="#6A93DF" />
+                <div>
+                  <div className="agent-cfg-title">Execution runtime</div>
+                  <div className="agent-cfg-sub">
+                    Codex sandbox policy &amp; per-agent timeout budget
+                  </div>
+                </div>
+              </div>
+              {runtime.codexSandbox || runtime.agentTimeoutMs !== "" ? (
+                <button
+                  type="button"
+                  className="logs-action"
+                  onClick={() => onChangeRuntime(EMPTY_RUNTIME_SETTINGS)}
+                >
+                  <RotateCcw size={11} strokeWidth={1.7} />
+                  <span>Reset</span>
+                </button>
+              ) : null}
+            </div>
+
+            <div className="agent-cfg-grid">
+              <div className="field-group">
+                <label className="field-label" htmlFor="codex-sandbox-select">
+                  Codex sandbox
+                </label>
+                <select
+                  id="codex-sandbox-select"
+                  aria-label="Codex sandbox policy"
+                  className="field-select"
+                  value={runtime.codexSandbox}
+                  onChange={(e) =>
+                    onChangeRuntime({
+                      codexSandbox: e.target.value as CodexSandboxMode | "",
+                    })
+                  }
+                >
+                  <option value="">
+                    Default ({health?.defaults.codexSandbox ?? "workspace-write"})
+                  </option>
+                  <option value="workspace-write">workspace-write (isolated)</option>
+                  <option value="danger-full-access">
+                    danger-full-access (fast on large Windows monorepos)
+                  </option>
+                  <option value="read-only">read-only</option>
+                </select>
+              </div>
+
+              <div className="field-group">
+                <label className="field-label" htmlFor="agent-timeout-select">
+                  Agent timeout
+                </label>
+                <select
+                  id="agent-timeout-select"
+                  aria-label="Agent timeout"
+                  className="field-select tabular"
+                  value={
+                    runtime.agentTimeoutMs === ""
+                      ? ""
+                      : String(runtime.agentTimeoutMs)
+                  }
+                  onChange={(e) =>
+                    onChangeRuntime({
+                      agentTimeoutMs:
+                        e.target.value === "" ? "" : Number(e.target.value),
+                    })
+                  }
+                >
+                  <option value="">
+                    Default ({formatTimeoutShort(health?.defaults.agentTimeoutMs)})
+                  </option>
+                  {AGENT_TIMEOUT_PRESETS.map((preset) => (
+                    <option key={preset.ms} value={String(preset.ms)}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="agent-cfg-sub" style={{ lineHeight: 1.45 }}>
+              Use <span style={{ fontFamily: "var(--font-mono)", color: "var(--text-secondary)" }}>danger-full-access</span> on large Windows monorepos to avoid slow NTFS ACL setup; LangGraph still enforces exact <span style={{ fontFamily: "var(--font-mono)", color: "var(--text-secondary)" }}>allowedFiles</span> + SHA-256 verification and forces <span style={{ fontFamily: "var(--font-mono)", color: "var(--text-secondary)" }}>read-only</span> on schema retries.
+            </div>
+          </div>
         </div>
 
         <div className="modal-footer">

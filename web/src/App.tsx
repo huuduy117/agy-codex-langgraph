@@ -27,6 +27,7 @@ import {
 import {
   AgentConfigModal,
   EMPTY_AGENT_CONFIGS,
+  EMPTY_RUNTIME_SETTINGS,
   sanitizeAgySetting,
 } from "./components/AgentConfigControls";
 import { LogsDrawer } from "./components/LogsDrawer";
@@ -43,6 +44,7 @@ import type {
   HealthInfo,
   ModelCatalog,
   RunSnapshot,
+  RuntimeSettingsDraft,
   SavedWorkspace,
   StudioTab,
   WorkspaceInspection,
@@ -51,6 +53,36 @@ import type {
 const WORKSPACES_STORAGE_KEY = "agy-codex:workspaces:v1";
 const ACTIVE_WORKSPACE_KEY = "agy-codex:active-workspace:v1";
 const AGENT_CONFIGS_STORAGE_KEY = "agy-codex:agent-configs:v1";
+const RUNTIME_SETTINGS_STORAGE_KEY = "agy-codex:runtime-settings:v1";
+
+function loadStoredRuntimeSettings(): RuntimeSettingsDraft {
+  try {
+    const raw = localStorage.getItem(RUNTIME_SETTINGS_STORAGE_KEY);
+    if (!raw) return EMPTY_RUNTIME_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<RuntimeSettingsDraft>;
+    const sandbox = parsed.codexSandbox;
+    const validSandbox =
+      sandbox === "read-only" ||
+      sandbox === "workspace-write" ||
+      sandbox === "danger-full-access"
+        ? sandbox
+        : "";
+    const timeout = parsed.agentTimeoutMs;
+    const validTimeout =
+      typeof timeout === "number" &&
+      Number.isInteger(timeout) &&
+      timeout >= 10_000 &&
+      timeout <= 1_800_000
+        ? timeout
+        : "";
+    return {
+      codexSandbox: validSandbox,
+      agentTimeoutMs: validTimeout,
+    };
+  } catch {
+    return EMPTY_RUNTIME_SETTINGS;
+  }
+}
 
 function loadStoredWorkspaces(): SavedWorkspace[] {
   try {
@@ -144,6 +176,9 @@ export function App() {
   const [agentConfigs, setAgentConfigs] = useState<AgentConfigsDraft>(() =>
     loadStoredAgentConfigs()
   );
+  const [runtimeSettings, setRuntimeSettings] = useState<RuntimeSettingsDraft>(
+    () => loadStoredRuntimeSettings()
+  );
 
   const [draftConfig, setDraftConfig] = useState<CreateRunPayload>({
     task: "Add null-safe payload validation and unit tests in src/example.ts",
@@ -193,6 +228,17 @@ export function App() {
       // Ignore storage quota errors
     }
   }, [agentConfigs]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        RUNTIME_SETTINGS_STORAGE_KEY,
+        JSON.stringify(runtimeSettings)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [runtimeSettings]);
 
   const activeRun =
     runs.find((r) => r.threadId === activeThreadId) ?? runs[0] ?? null;
@@ -275,6 +321,11 @@ export function App() {
     const payload: CreateRunPayload = {
       ...draftConfig,
       repoPath: activeWorkspace.path || draftConfig.repoPath || undefined,
+      codexSandbox: runtimeSettings.codexSandbox || undefined,
+      agentTimeoutMs:
+        runtimeSettings.agentTimeoutMs !== ""
+          ? runtimeSettings.agentTimeoutMs
+          : undefined,
       verifyCommands:
         activeWorkspace.verifyCommands.length > 0
           ? activeWorkspace.verifyCommands
@@ -287,7 +338,7 @@ export function App() {
     setCenterTab("editor");
     setStudioTab("run");
     setStudioCollapsed(false);
-  }, [draftConfig, activeWorkspace, agentConfigs, upsertRun]);
+  }, [draftConfig, activeWorkspace, agentConfigs, runtimeSettings, upsertRun]);
 
   const handleChangeAgentConfig = useCallback(
     (key: AgentKey, patch: Partial<AgentSettingDraft>) => {
@@ -510,7 +561,9 @@ export function App() {
                   : "real-cli"}
               </span>
               <span className="tag-pill">
-                {health?.defaults.codexSandbox ?? "workspace-write"}
+                {runtimeSettings.codexSandbox ||
+                  health?.defaults.codexSandbox ||
+                  "workspace-write"}
               </span>
               <span className="tag-pill tabular">
                 max {activeRun?.state.maxIterations ?? draftConfig.maxIterations}
@@ -671,6 +724,7 @@ export function App() {
           activeInspection={workspaceInspections[activeWorkspace.path] ?? null}
           modelCatalog={modelCatalog}
           agentConfigs={agentConfigs}
+          runtimeSettings={runtimeSettings}
           refreshingModels={refreshingModels}
           onChangeStudioTab={setStudioTab}
           onChangeDraft={(patch) =>
@@ -690,10 +744,18 @@ export function App() {
       <AgentConfigModal
         open={agentModalOpen}
         configs={agentConfigs}
+        runtime={runtimeSettings}
+        health={health}
         catalog={modelCatalog}
         refreshing={refreshingModels}
         onChangeAgent={handleChangeAgentConfig}
-        onResetAll={() => setAgentConfigs(EMPTY_AGENT_CONFIGS)}
+        onChangeRuntime={(patch) =>
+          setRuntimeSettings((prev) => ({ ...prev, ...patch }))
+        }
+        onResetAll={() => {
+          setAgentConfigs(EMPTY_AGENT_CONFIGS);
+          setRuntimeSettings(EMPTY_RUNTIME_SETTINGS);
+        }}
         onRefreshModels={() => void loadModels(true)}
         onClose={() => setAgentModalOpen(false)}
       />

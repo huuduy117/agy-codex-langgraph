@@ -25,6 +25,7 @@ import type {
   ModelCatalog,
   PlanApprovalInterrupt,
   RunSnapshot,
+  RuntimeSettingsDraft,
   SavedWorkspace,
   StudioTab,
   WorkspaceInspection,
@@ -45,6 +46,7 @@ interface StudioPanelProps {
   activeInspection: WorkspaceInspection | null;
   modelCatalog: ModelCatalog | null;
   agentConfigs: AgentConfigsDraft;
+  runtimeSettings: RuntimeSettingsDraft;
   refreshingModels: boolean;
   onChangeStudioTab: (tab: StudioTab) => void;
   onChangeDraft: (patch: Partial<CreateRunPayload>) => void;
@@ -493,6 +495,7 @@ export function StudioPanel({
   activeInspection,
   modelCatalog,
   agentConfigs,
+  runtimeSettings,
   refreshingModels,
   onChangeStudioTab,
   onChangeDraft,
@@ -511,7 +514,10 @@ export function StudioPanel({
 
   const inspectId = selectedNodeId ?? run?.activeNode ?? "agy_planner";
   const inspectAgentKey = resolveAgentKeyFromNode(inspectId);
-  const customAgentCount = countCustomAgentOverrides(agentConfigs);
+  const customAgentCount = countCustomAgentOverrides(
+    agentConfigs,
+    runtimeSettings
+  );
 
   const handleSubmit = async () => {
     if (!draftConfig.task.trim()) {

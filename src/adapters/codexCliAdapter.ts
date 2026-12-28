@@ -124,6 +124,27 @@ function extractLastMessageFromJsonl(stdout: string): string {
   return lastAgentText || stdout;
 }
 
+function hasApprovalOverrideInExtraArgs(extraArgs: readonly string[]): boolean {
+  for (let i = 0; i < extraArgs.length; i++) {
+    const arg = extraArgs[i]!;
+    if (
+      arg === "--approve-for-me" ||
+      arg === "--approvals-reviewer" ||
+      arg.startsWith("--approvals-reviewer=") ||
+      arg === "--dangerously-bypass-approvals-and-sandbox" ||
+      arg.includes("approval_policy")
+    ) {
+      return true;
+    }
+    if ((arg === "-c" || arg === "--config") && i + 1 < extraArgs.length) {
+      if (extraArgs[i + 1]!.includes("approval_policy")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function sanitizeExtraArgsForReadOnlyRetry(
   extraArgs: readonly string[]
 ): string[] {
@@ -138,10 +159,18 @@ function sanitizeExtraArgsForReadOnlyRetry(
       i++; // Skip the flag's value token as well
       continue;
     }
+    if ((arg === "-c" || arg === "--config") && i + 1 < extraArgs.length) {
+      const nextVal = extraArgs[i + 1]!;
+      if (/sandbox_mode/i.test(nextVal)) {
+        i++;
+        continue;
+      }
+    }
     if (
       arg.startsWith("--sandbox=") ||
       arg.startsWith("-s=") ||
       arg.startsWith("--approvals-reviewer=") ||
+      /^(--config=|-c=).*sandbox_mode/i.test(arg) ||
       arg === "--approve-for-me" ||
       arg === "--dangerously-bypass-approvals-and-sandbox" ||
       arg === "--full-auto"
@@ -187,12 +216,22 @@ export class CodexCliAdapter implements CodexAdapter {
       "--json",
     ];
 
+    const safeExtraArgs =
+      this.options.extraArgs && this.options.extraArgs.length > 0
+        ? attempt > 0
+          ? sanitizeExtraArgsForReadOnlyRetry(this.options.extraArgs)
+          : this.options.extraArgs
+        : [];
+
     if (
       attempt === 0 &&
       this.options.approveForMe &&
       effectiveSandbox !== "read-only"
     ) {
       args.push("--approve-for-me");
+    } else if (!hasApprovalOverrideInExtraArgs(safeExtraArgs)) {
+      // Disable interactive approval prompts in non-interactive headless `codex exec`
+      args.push("-c", 'approval_policy="never"');
     }
 
     if (this.options.model) {
@@ -201,11 +240,7 @@ export class CodexCliAdapter implements CodexAdapter {
     if (this.options.effort) {
       args.push("--effort", this.options.effort);
     }
-    if (this.options.extraArgs && this.options.extraArgs.length > 0) {
-      const safeExtraArgs =
-        attempt > 0
-          ? sanitizeExtraArgsForReadOnlyRetry(this.options.extraArgs)
-          : this.options.extraArgs;
+    if (safeExtraArgs.length > 0) {
       args.push(...safeExtraArgs);
     }
 

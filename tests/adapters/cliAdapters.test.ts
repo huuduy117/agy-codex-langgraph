@@ -598,4 +598,75 @@ describe("createAdapters factory", () => {
       expect.arrayContaining(["--model", "claude-opus-5-5-medium", "--effort", "medium"])
     );
   });
+
+  it("passes -c approval_policy=\"never\" on headless Codex calls when approveForMe is false and respects per-run codexSandbox and agentTimeoutMs overrides", async () => {
+    const calls: SubprocessOptions[] = [];
+    const runner = async (opts: SubprocessOptions): Promise<SubprocessResult> => {
+      calls.push(opts);
+      if (opts.args[0] === "exec") {
+        const outFile = opts.args[opts.args.indexOf("-o") + 1]!;
+        await writeFile(
+          outFile,
+          JSON.stringify({
+            status: "COMPLETED",
+            summary: "Done",
+            modifiedFiles: ["src/a.ts"],
+          }),
+          "utf8"
+        );
+        return {
+          exitCode: 0,
+          stdout: "",
+          stderr: "",
+          timedOut: false,
+          aborted: false,
+          durationMs: 5,
+        };
+      }
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          event: "result",
+          result: {
+            status: "SUCCESS",
+            structured_output: {
+              steps: ["Step 1"],
+              allowedFiles: ["src/a.ts"],
+              acceptanceCriteria: ["Passes"],
+            },
+          },
+        }),
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 5,
+      };
+    };
+
+    const bundle = createAdapters(loadEnvConfig({ CODEX_APPROVE_FOR_ME: "false" }), {
+      runner,
+      codexSandbox: "danger-full-access",
+      agentTimeoutMs: 480_000,
+    });
+
+    await bundle.agy.plan({
+      task: "Plan task",
+      repoPath: "C:\\fake\\repo",
+      repoContext: "",
+    });
+    await bundle.codex.execute({
+      task: "Run task",
+      repoPath: "C:\\fake\\repo",
+      plan: { steps: ["s"], allowedFiles: ["src/a.ts"], acceptanceCriteria: ["c"] },
+      iteration: 1,
+    });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.timeoutMs).toBe(480_000);
+    expect(calls[1]!.timeoutMs).toBe(480_000);
+    expect(calls[1]!.args[calls[1]!.args.indexOf("-s") + 1]).toBe("danger-full-access");
+    expect(calls[1]!.args).toEqual(
+      expect.arrayContaining(["-c", 'approval_policy="never"'])
+    );
+  });
 });
