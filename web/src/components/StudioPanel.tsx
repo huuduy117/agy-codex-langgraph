@@ -5,6 +5,8 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  Cpu,
+  FolderGit2,
   Info,
   Loader2,
   Sparkles,
@@ -12,14 +14,25 @@ import {
 import { useEffect, useState } from "react";
 import { ApiRequestError } from "../api";
 import type {
+  AgentConfigsDraft,
+  AgentKey,
+  AgentSettingDraft,
   CreateRunPayload,
   DryRunScenario,
   HealthInfo,
   HumanEscalationInterrupt,
+  ModelCatalog,
   PlanApprovalInterrupt,
   RunSnapshot,
+  SavedWorkspace,
   StudioTab,
+  WorkspaceInspection,
 } from "../types";
+import {
+  countCustomAgentOverrides,
+  resolveAgentKeyFromNode,
+  SingleAgentConfigEditor,
+} from "./AgentConfigControls";
 
 interface StudioPanelProps {
   health: HealthInfo | null;
@@ -27,8 +40,16 @@ interface StudioPanelProps {
   studioTab: StudioTab;
   selectedNodeId: string | null;
   draftConfig: CreateRunPayload;
+  activeWorkspace: SavedWorkspace;
+  activeInspection: WorkspaceInspection | null;
+  modelCatalog: ModelCatalog | null;
+  agentConfigs: AgentConfigsDraft;
+  refreshingModels: boolean;
   onChangeStudioTab: (tab: StudioTab) => void;
   onChangeDraft: (patch: Partial<CreateRunPayload>) => void;
+  onChangeAgentConfig: (key: AgentKey, patch: Partial<AgentSettingDraft>) => void;
+  onRefreshModels: () => void;
+  onOpenAgentModal: () => void;
   onLaunchRun: () => Promise<void>;
   onResumeRun: (payload: Record<string, unknown>) => Promise<void>;
   onCollapse: () => void;
@@ -465,8 +486,16 @@ export function StudioPanel({
   studioTab,
   selectedNodeId,
   draftConfig,
+  activeWorkspace,
+  activeInspection,
+  modelCatalog,
+  agentConfigs,
+  refreshingModels,
   onChangeStudioTab,
   onChangeDraft,
+  onChangeAgentConfig,
+  onRefreshModels,
+  onOpenAgentModal,
   onLaunchRun,
   onResumeRun,
   onCollapse,
@@ -474,6 +503,10 @@ export function StudioPanel({
   const [traceOpen, setTraceOpen] = useState(true);
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+
+  const inspectId = selectedNodeId ?? run?.activeNode ?? "agy_planner";
+  const inspectAgentKey = resolveAgentKeyFromNode(inspectId);
+  const customAgentCount = countCustomAgentOverrides(agentConfigs);
 
   const handleSubmit = async () => {
     if (!draftConfig.task.trim()) {
@@ -491,7 +524,6 @@ export function StudioPanel({
     }
   };
 
-  const inspectId = selectedNodeId ?? run?.activeNode ?? "agy_planner";
   const meta = NODE_META[inspectId] ?? {
     title: inspectId,
     role: "Workflow graph node.",
@@ -731,6 +763,18 @@ export function StudioPanel({
               </div>
             </div>
 
+            {inspectAgentKey ? (
+              <SingleAgentConfigEditor
+                agentKey={inspectAgentKey}
+                value={agentConfigs[inspectAgentKey]}
+                catalog={modelCatalog}
+                refreshing={refreshingModels}
+                onChange={(patch) => onChangeAgentConfig(inspectAgentKey, patch)}
+                onRefreshModels={onRefreshModels}
+                compact
+              />
+            ) : null}
+
             <div className="inspect-section">
               <span className="field-label">Live state slice</span>
               <pre className="code-block">
@@ -812,6 +856,19 @@ export function StudioPanel({
             <option value={5}>Max 5 iter</option>
           </select>
 
+          <button
+            type="button"
+            className={`mini-pill-btn ${customAgentCount > 0 ? "active" : ""}`}
+            data-testid="open-agent-models-btn"
+            title="Configure per-agent model and reasoning effort"
+            onClick={onOpenAgentModal}
+          >
+            <Cpu size={12} strokeWidth={1.7} />
+            <span>
+              Models{customAgentCount > 0 ? ` · ${customAgentCount}` : ""}
+            </span>
+          </button>
+
           <label className="mini-checkbox">
             <input
               type="checkbox"
@@ -824,16 +881,24 @@ export function StudioPanel({
           </label>
         </div>
 
-        {!draftConfig.dryRun ? (
-          <input
-            type="text"
-            className="field-input"
-            aria-label="Target repository path"
-            placeholder={health?.defaults.repoPath ?? "Target Git repository path"}
-            value={draftConfig.repoPath ?? ""}
-            onChange={(e) => onChangeDraft({ repoPath: e.target.value })}
-          />
-        ) : null}
+        <div
+          className="composer-ws-strip"
+          title={activeWorkspace.path || health?.defaults.repoPath || ""}
+        >
+          <FolderGit2 size={12} strokeWidth={1.7} color="#84848D" />
+          <span className="composer-ws-path">
+            {activeWorkspace.path || health?.defaults.repoPath || "No workspace selected"}
+          </span>
+          {activeInspection?.isGitRepo && activeInspection.branch ? (
+            <span className="tag-pill" style={{ height: 18, fontSize: 10.5 }}>
+              {activeInspection.branch}
+            </span>
+          ) : !draftConfig.dryRun && activeInspection && !activeInspection.isGitRepo ? (
+            <span className="tag-pill coral" style={{ height: 18, fontSize: 10.5 }}>
+              non-git
+            </span>
+          ) : null}
+        </div>
 
         {launchError ? <div className="hitl-error">{launchError}</div> : null}
 

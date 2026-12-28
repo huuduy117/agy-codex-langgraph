@@ -27,6 +27,7 @@ export function RunsView({ runs, activeRun, onSelectRun }: RunsViewProps) {
             <thead>
               <tr>
                 <th>Thread</th>
+                <th>Workspace</th>
                 <th>Task</th>
                 <th>Mode</th>
                 <th>Iteration</th>
@@ -36,6 +37,9 @@ export function RunsView({ runs, activeRun, onSelectRun }: RunsViewProps) {
             <tbody>
               {runs.map((item) => {
                 const selected = item.threadId === activeRun?.threadId;
+                const wsLabel =
+                  item.repoPath.split(/[\\/]/).filter(Boolean).pop() ??
+                  item.repoPath;
                 return (
                   <tr
                     key={item.threadId}
@@ -47,6 +51,12 @@ export function RunsView({ runs, activeRun, onSelectRun }: RunsViewProps) {
                   >
                     <td className="tabular" style={{ fontFamily: "var(--font-mono)" }}>
                       {item.threadId.slice(0, 8)}
+                    </td>
+                    <td
+                      style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}
+                      title={item.repoPath}
+                    >
+                      {wsLabel}
                     </td>
                     <td style={{ color: "var(--text-primary)" }}>{item.task}</td>
                     <td>
@@ -69,6 +79,44 @@ export function RunsView({ runs, activeRun, onSelectRun }: RunsViewProps) {
           </table>
         )}
       </div>
+
+      {activeRun?.agentConfigs ? (
+        <div className="stage-card">
+          <div className="stage-card-header">
+            <span className="stage-card-title">Run configuration snapshot</span>
+            <span
+              className="tag-pill"
+              style={{ fontFamily: "var(--font-mono)" }}
+              title={activeRun.repoPath}
+            >
+              {activeRun.repoPath}
+            </span>
+          </div>
+          <div className="run-cfg-grid">
+            <div className="run-cfg-item">
+              <span className="field-label">AGY Planner</span>
+              <span className="run-cfg-val">
+                {activeRun.agentConfigs.agyPlanner.model ?? "CLI default"} ·{" "}
+                {activeRun.agentConfigs.agyPlanner.effort ?? "default"}
+              </span>
+            </div>
+            <div className="run-cfg-item">
+              <span className="field-label">Codex Worker</span>
+              <span className="run-cfg-val">
+                {activeRun.agentConfigs.codexWorker.model ?? "CLI default"} ·{" "}
+                {activeRun.agentConfigs.codexWorker.effort ?? "default"}
+              </span>
+            </div>
+            <div className="run-cfg-item">
+              <span className="field-label">AGY Reviewer</span>
+              <span className="run-cfg-val">
+                {activeRun.agentConfigs.agyReviewer.model ?? "CLI default"} ·{" "}
+                {activeRun.agentConfigs.agyReviewer.effort ?? "default"}
+              </span>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <div className="stage-card">
         <div className="stage-card-header">

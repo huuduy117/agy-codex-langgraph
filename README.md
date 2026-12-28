@@ -123,7 +123,10 @@ npm run cli -- --repo "C:\Workspace\Dev\my-target-repo" --task "Fix bug xử lý
 
 ## 3. Giao diện Trực quan (Lunation-Style Node Editor UI)
 
-Dự án đi kèm **Workflow Studio** (React + `@xyflow/react` trong `web/` kết nối trực tiếp tới `src/server.ts` qua HTTP/SSE tại `127.0.0.1:4380`, tùy chỉnh bằng `UI_API_PORT`), cho phép theo dõi đồ thị node real-time, xem `git diff` đã lọc theo `changedFiles` và duyệt/sửa trực tiếp 2 cổng `interrupt()` ngay trên trình duyệt:
+Dự án đi kèm **Workflow Studio** (React + `@xyflow/react` trong `web/` kết nối trực tiếp tới `src/server.ts` qua HTTP/SSE tại `127.0.0.1:4380`, tùy chỉnh bằng `UI_API_PORT`), hỗ trợ:
+- **Workspace Manager:** Chuyển/lưu nhiều workspace ngay trên breadcrumb góc trên trái, duyệt thư mục local trực tiếp trong ứng dụng (`/api/fs/list`), kiểm tra trạng thái Git branch/dirty (`/api/workspaces/inspect`) và cấu hình `verifyCommands` riêng cho từng repo.
+- **Per-Agent Model & Effort:** Chọn độc lập `model` (nạp động từ `agy models` & `~/.codex/config.toml` qua `/api/models`, hoặc nhập custom model ID) và `effort` (`none | low | medium | high | xhigh | max`) cho từng vai trò `AGY Planner`, `Codex Worker`, `AGY Reviewer` ngay khi click sub-node tròn trên canvas hoặc qua modal **Models**.
+- **Theo dõi & HITL:** Xem đồ thị node real-time, `git diff` đã lọc theo `changedFiles` và duyệt/sửa trực tiếp 2 cổng `interrupt()` ngay trên trình duyệt.
 
 ```powershell
 # Cài dependencies frontend lần đầu

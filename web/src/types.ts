@@ -1,5 +1,84 @@
 export type DryRunScenario = "approve" | "revise" | "escalate";
 
+export type EffortLevel = "none" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export type AgentKey = "agyPlanner" | "codexWorker" | "agyReviewer";
+
+export interface AgentSettingDraft {
+  model: string;
+  effort: EffortLevel | "";
+}
+
+export interface AgentConfigsDraft {
+  agyPlanner: AgentSettingDraft;
+  codexWorker: AgentSettingDraft;
+  agyReviewer: AgentSettingDraft;
+}
+
+export interface ResolvedAgentSetting {
+  model: string | null;
+  effort: string | null;
+}
+
+export interface ResolvedRunAgentConfigs {
+  agyPlanner: ResolvedAgentSetting;
+  codexWorker: ResolvedAgentSetting;
+  agyReviewer: ResolvedAgentSetting;
+}
+
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+
+export interface AgentCatalogSection {
+  source: "cli" | "config" | "fallback";
+  defaultModel: string | null;
+  defaultEffort: string | null;
+  models: ModelOption[];
+  efforts: EffortLevel[];
+}
+
+export interface ModelCatalog {
+  fetchedAt: string;
+  agy: AgentCatalogSection;
+  codex: AgentCatalogSection;
+}
+
+export interface DirectoryEntryInfo {
+  name: string;
+  path: string;
+  isGitRepo: boolean;
+}
+
+export interface FsListResult {
+  currentPath: string;
+  parentPath: string | null;
+  drives: string[];
+  entries: DirectoryEntryInfo[];
+}
+
+export interface WorkspaceInspection {
+  path: string;
+  name: string;
+  exists: boolean;
+  isDirectory: boolean;
+  isGitRepo: boolean;
+  gitRoot: string | null;
+  branch: string | null;
+  dirtyCount: number;
+  packageScripts: string[];
+  suggestedVerifyCommands: string[];
+  error?: string;
+}
+
+export interface SavedWorkspace {
+  id: string;
+  name: string;
+  path: string;
+  verifyCommands: string[];
+}
+
 export type WorkflowStatus =
   | "PLANNING"
   | "AWAITING_APPROVAL"
@@ -128,6 +207,8 @@ export interface RunSnapshot {
   dryRunScenario: DryRunScenario;
   autoApprovePlan: boolean;
   maxIterations: number;
+  verifyCommands?: string[];
+  agentConfigs?: ResolvedRunAgentConfigs;
   runStatus: RunLifecycleStatus;
   activeNode: string | null;
   visitedNodes: string[];
@@ -147,6 +228,10 @@ export interface HealthInfo {
     agyMode: string;
     codexMode: string;
     codexSandbox: string;
+    agyModel?: string | null;
+    agyEffort?: string | null;
+    codexModel?: string | null;
+    codexEffort?: string | null;
     maxIterations: number;
     verifyCommands: string[];
   };
@@ -160,6 +245,12 @@ export interface CreateRunPayload {
   autoApprovePlan: boolean;
   maxIterations: number;
   stepDelayMs?: number;
+  verifyCommands?: string[];
+  agentConfigs?: {
+    agyPlanner?: { model?: string; effort?: EffortLevel };
+    codexWorker?: { model?: string; effort?: EffortLevel };
+    agyReviewer?: { model?: string; effort?: EffortLevel };
+  };
 }
 
 export type CenterTab = "editor" | "runs" | "checks";

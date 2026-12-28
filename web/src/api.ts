@@ -1,4 +1,11 @@
-import type { CreateRunPayload, HealthInfo, RunSnapshot } from "./types";
+import type {
+  CreateRunPayload,
+  FsListResult,
+  HealthInfo,
+  ModelCatalog,
+  RunSnapshot,
+  WorkspaceInspection,
+} from "./types";
 
 export class ApiRequestError extends Error {
   readonly status: number;
@@ -30,6 +37,33 @@ async function handleJson<T>(res: Response): Promise<T> {
 export async function fetchHealth(): Promise<HealthInfo> {
   const res = await fetch("/api/health");
   return handleJson<HealthInfo>(res);
+}
+
+export async function fetchModelCatalog(
+  refresh = false
+): Promise<ModelCatalog> {
+  const query = refresh ? "?refresh=1" : "";
+  const res = await fetch(`/api/models${query}`);
+  return handleJson<ModelCatalog>(res);
+}
+
+export async function listDirectory(
+  targetPath?: string
+): Promise<FsListResult> {
+  const query = targetPath ? `?path=${encodeURIComponent(targetPath)}` : "";
+  const res = await fetch(`/api/fs/list${query}`);
+  return handleJson<FsListResult>(res);
+}
+
+export async function inspectWorkspaceApi(
+  targetPath: string
+): Promise<WorkspaceInspection> {
+  const res = await fetch("/api/workspaces/inspect", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: targetPath }),
+  });
+  return handleJson<WorkspaceInspection>(res);
 }
 
 export async function fetchRuns(): Promise<RunSnapshot[]> {

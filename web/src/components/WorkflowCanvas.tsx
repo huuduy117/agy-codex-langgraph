@@ -7,7 +7,8 @@ import {
 } from "@xyflow/react";
 import { Maximize2, Minus, Plus, RotateCcw, Sparkles } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
-import type { RunSnapshot } from "../types";
+import type { AgentConfigsDraft, ModelCatalog, RunSnapshot } from "../types";
+import { compactModelLabel } from "./AgentConfigControls";
 import {
   workflowNodeTypes,
   type LunationNodeData,
@@ -18,6 +19,8 @@ interface WorkflowCanvasProps {
   run: RunSnapshot | null;
   selectedNodeId: string | null;
   dryRun: boolean;
+  agentConfigs: AgentConfigsDraft;
+  modelCatalog: ModelCatalog | null;
   onSelectNode: (nodeId: string) => void;
   onStopRun: () => void;
   onFocusHitl: () => void;
@@ -88,6 +91,8 @@ function CanvasInner({
   run,
   selectedNodeId,
   dryRun,
+  agentConfigs,
+  modelCatalog,
   onSelectNode,
   onStopRun,
   onFocusHitl,
@@ -95,9 +100,48 @@ function CanvasInner({
   const { fitView, zoomIn, zoomOut } = useReactFlow();
   const [positions, setPositions] = useState(INITIAL_POSITIONS);
 
-  const effectiveDryRun = run ? run.dryRun : dryRun;
-  const agyAdapterLabel = effectiveDryRun ? "Mock AGY" : "AGY CLI";
-  const codexAdapterLabel = effectiveDryRun ? "Mock Codex" : "Codex CLI";
+  const isLiveRun =
+    run !== null && (run.runStatus === "running" || run.runStatus === "paused");
+  const effectiveDryRun = isLiveRun && run ? run.dryRun : dryRun;
+
+  const plannerModel = isLiveRun
+    ? run?.agentConfigs?.agyPlanner.model
+    : agentConfigs.agyPlanner.model || modelCatalog?.agy.defaultModel;
+  const plannerEffort = isLiveRun
+    ? run?.agentConfigs?.agyPlanner.effort
+    : agentConfigs.agyPlanner.effort || modelCatalog?.agy.defaultEffort;
+
+  const codexModel = isLiveRun
+    ? run?.agentConfigs?.codexWorker.model
+    : agentConfigs.codexWorker.model || modelCatalog?.codex.defaultModel;
+  const codexEffort = isLiveRun
+    ? run?.agentConfigs?.codexWorker.effort
+    : agentConfigs.codexWorker.effort || modelCatalog?.codex.defaultEffort;
+
+  const reviewerModel = isLiveRun
+    ? run?.agentConfigs?.agyReviewer.model
+    : agentConfigs.agyReviewer.model || modelCatalog?.agy.defaultModel;
+  const reviewerEffort = isLiveRun
+    ? run?.agentConfigs?.agyReviewer.effort
+    : agentConfigs.agyReviewer.effort || modelCatalog?.agy.defaultEffort;
+
+  const plannerLabel = compactModelLabel(
+    plannerModel,
+    effectiveDryRun ? "Mock AGY" : "AGY CLI"
+  );
+  const plannerSub = plannerEffort ? `effort: ${plannerEffort}` : "plan · default";
+
+  const codexLabel = compactModelLabel(
+    codexModel,
+    effectiveDryRun ? "Mock Codex" : "Codex CLI"
+  );
+  const codexSub = codexEffort ? `effort: ${codexEffort}` : "workspace-write";
+
+  const reviewerLabel = compactModelLabel(
+    reviewerModel,
+    effectiveDryRun ? "Mock AGY" : "AGY CLI"
+  );
+  const reviewerSub = reviewerEffort ? `effort: ${reviewerEffort}` : "review · default";
 
   const nodes: Node<LunationNodeData>[] = useMemo(
     () => [
@@ -153,8 +197,8 @@ function CanvasInner({
         type: "subModelNode",
         position: positions.agy_planner_model!,
         data: {
-          label: agyAdapterLabel,
-          sublabel: "Plan mode",
+          label: plannerLabel,
+          sublabel: plannerSub,
           icon: "agyModel",
           color: "#9C8AD6",
           visualState: resolveNodeVisualState("agy_planner_model", run),
@@ -194,8 +238,8 @@ function CanvasInner({
         type: "subModelNode",
         position: positions.codex_worker_model!,
         data: {
-          label: codexAdapterLabel,
-          sublabel: "workspace-write",
+          label: codexLabel,
+          sublabel: codexSub,
           icon: "codexModel",
           color: "#9C8AD6",
           visualState: resolveNodeVisualState("codex_worker_model", run),
@@ -233,8 +277,8 @@ function CanvasInner({
         type: "subModelNode",
         position: positions.agy_reviewer_model!,
         data: {
-          label: agyAdapterLabel,
-          sublabel: "Schema gate",
+          label: reviewerLabel,
+          sublabel: reviewerSub,
           icon: "agyModel",
           color: "#9C8AD6",
           visualState: resolveNodeVisualState("agy_reviewer_model", run),
@@ -281,7 +325,17 @@ function CanvasInner({
         },
       },
     ],
-    [positions, run, selectedNodeId, agyAdapterLabel, codexAdapterLabel]
+    [
+      positions,
+      run,
+      selectedNodeId,
+      plannerLabel,
+      plannerSub,
+      codexLabel,
+      codexSub,
+      reviewerLabel,
+      reviewerSub,
+    ]
   );
 
   const edges: Edge[] = useMemo(() => {

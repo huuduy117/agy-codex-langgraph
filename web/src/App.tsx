@@ -1,6 +1,5 @@
 import {
   Activity,
-  FolderGit2,
   GitBranch,
   HelpCircle,
   History,
@@ -14,30 +13,108 @@ import {
   ShieldCheck,
   Terminal,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   clearRunLogs,
   createRun,
   fetchHealth,
+  fetchModelCatalog,
   fetchRuns,
   resumeRun,
   stopRun,
   subscribeRunEvents,
 } from "./api";
+import {
+  AgentConfigModal,
+  EMPTY_AGENT_CONFIGS,
+} from "./components/AgentConfigControls";
 import { LogsDrawer } from "./components/LogsDrawer";
 import { ChecksView, RunsView } from "./components/RunsAndChecksViews";
 import { StudioPanel } from "./components/StudioPanel";
 import { WorkflowCanvas } from "./components/WorkflowCanvas";
+import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
 import type {
+  AgentConfigsDraft,
+  AgentKey,
+  AgentSettingDraft,
   CenterTab,
   CreateRunPayload,
   HealthInfo,
+  ModelCatalog,
   RunSnapshot,
+  SavedWorkspace,
   StudioTab,
+  WorkspaceInspection,
 } from "./types";
+
+const WORKSPACES_STORAGE_KEY = "agy-codex:workspaces:v1";
+const ACTIVE_WORKSPACE_KEY = "agy-codex:active-workspace:v1";
+const AGENT_CONFIGS_STORAGE_KEY = "agy-codex:agent-configs:v1";
+
+function loadStoredWorkspaces(): SavedWorkspace[] {
+  try {
+    const raw = localStorage.getItem(WORKSPACES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is SavedWorkspace =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as SavedWorkspace).id === "string" &&
+        typeof (item as SavedWorkspace).path === "string"
+    );
+  } catch {
+    return [];
+  }
+}
+
+function loadStoredAgentConfigs(): AgentConfigsDraft {
+  try {
+    const raw = localStorage.getItem(AGENT_CONFIGS_STORAGE_KEY);
+    if (!raw) return EMPTY_AGENT_CONFIGS;
+    const parsed = JSON.parse(raw) as Partial<AgentConfigsDraft>;
+    return {
+      agyPlanner: {
+        model: parsed.agyPlanner?.model ?? "",
+        effort: parsed.agyPlanner?.effort ?? "",
+      },
+      codexWorker: {
+        model: parsed.codexWorker?.model ?? "",
+        effort: parsed.codexWorker?.effort ?? "",
+      },
+      agyReviewer: {
+        model: parsed.agyReviewer?.model ?? "",
+        effort: parsed.agyReviewer?.effort ?? "",
+      },
+    };
+  } catch {
+    return EMPTY_AGENT_CONFIGS;
+  }
+}
+
+function buildRunAgentConfigsPayload(
+  draft: AgentConfigsDraft
+): CreateRunPayload["agentConfigs"] {
+  const payload: NonNullable<CreateRunPayload["agentConfigs"]> = {};
+  for (const key of ["agyPlanner", "codexWorker", "agyReviewer"] as const) {
+    const item = draft[key];
+    const model = item.model.trim();
+    const effort = item.effort;
+    if (model || effort) {
+      payload[key] = {
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+      };
+    }
+  }
+  return Object.keys(payload).length > 0 ? payload : undefined;
+}
 
 export function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
+  const [refreshingModels, setRefreshingModels] = useState(false);
   const [runs, setRuns] = useState<RunSnapshot[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [centerTab, setCenterTab] = useState<CenterTab>("editor");
@@ -46,6 +123,24 @@ export function App() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [logsPinned, setLogsPinned] = useState(false);
+  const [agentModalOpen, setAgentModalOpen] = useState(false);
+
+  const [workspaces, setWorkspaces] = useState<SavedWorkspace[]>(() =>
+    loadStoredWorkspaces()
+  );
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(ACTIVE_WORKSPACE_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [workspaceInspections, setWorkspaceInspections] = useState<
+    Record<string, WorkspaceInspection>
+  >({});
+  const [agentConfigs, setAgentConfigs] = useState<AgentConfigsDraft>(() =>
+    loadStoredAgentConfigs()
+  );
 
   const [draftConfig, setDraftConfig] = useState<CreateRunPayload>({
     task: "Add null-safe payload validation and unit tests in src/example.ts",
@@ -56,6 +151,45 @@ export function App() {
     maxIterations: 3,
     stepDelayMs: 360,
   });
+
+  const activeWorkspace: SavedWorkspace = useMemo(() => {
+    const found = workspaces.find((ws) => ws.id === activeWorkspaceId);
+    if (found) return found;
+    if (workspaces[0]) return workspaces[0];
+    const fallbackPath = health?.defaults.repoPath ?? "";
+    const fallbackName =
+      fallbackPath.split(/[\\/]/).filter(Boolean).pop() ?? "Workspace";
+    return {
+      id: "default-workspace",
+      name: fallbackName,
+      path: fallbackPath,
+      verifyCommands: [],
+    };
+  }, [workspaces, activeWorkspaceId, health]);
+
+  useEffect(() => {
+    try {
+      if (workspaces.length > 0) {
+        localStorage.setItem(WORKSPACES_STORAGE_KEY, JSON.stringify(workspaces));
+      }
+      if (activeWorkspace.id) {
+        localStorage.setItem(ACTIVE_WORKSPACE_KEY, activeWorkspace.id);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [workspaces, activeWorkspace.id]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        AGENT_CONFIGS_STORAGE_KEY,
+        JSON.stringify(agentConfigs)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [agentConfigs]);
 
   const activeRun =
     runs.find((r) => r.threadId === activeThreadId) ?? runs[0] ?? null;
@@ -72,6 +206,18 @@ export function App() {
     });
   }, []);
 
+  const loadModels = useCallback(async (forceRefresh = false) => {
+    setRefreshingModels(true);
+    try {
+      const catalog = await fetchModelCatalog(forceRefresh);
+      setModelCatalog(catalog);
+    } catch {
+      // Ignore transient model discovery errors
+    } finally {
+      setRefreshingModels(false);
+    }
+  }, []);
+
   useEffect(() => {
     void fetchHealth()
       .then((info) => {
@@ -81,8 +227,24 @@ export function App() {
           repoPath: prev.repoPath || info.defaults.repoPath,
           maxIterations: info.defaults.maxIterations || prev.maxIterations,
         }));
+        setWorkspaces((prev) => {
+          if (prev.length > 0) return prev;
+          const defaultPath = info.defaults.repoPath;
+          const defaultName =
+            defaultPath.split(/[\\/]/).filter(Boolean).pop() ?? "Workspace";
+          const seeded: SavedWorkspace = {
+            id: "ws-default",
+            name: defaultName,
+            path: defaultPath,
+            verifyCommands: [],
+          };
+          setActiveWorkspaceId(seeded.id);
+          return [seeded];
+        });
       })
       .catch(() => {});
+
+    void loadModels(false);
 
     void fetchRuns()
       .then((existing) => {
@@ -92,7 +254,7 @@ export function App() {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [loadModels]);
 
   useEffect(() => {
     if (!activeThreadId) return;
@@ -107,13 +269,32 @@ export function App() {
   }, [activeThreadId, upsertRun]);
 
   const handleLaunchRun = useCallback(async () => {
-    const { threadId, run } = await createRun(draftConfig);
+    const payload: CreateRunPayload = {
+      ...draftConfig,
+      repoPath: activeWorkspace.path || draftConfig.repoPath || undefined,
+      verifyCommands:
+        activeWorkspace.verifyCommands.length > 0
+          ? activeWorkspace.verifyCommands
+          : undefined,
+      agentConfigs: buildRunAgentConfigsPayload(agentConfigs),
+    };
+    const { threadId, run } = await createRun(payload);
     upsertRun(run);
     setActiveThreadId(threadId);
     setCenterTab("editor");
     setStudioTab("run");
     setStudioCollapsed(false);
-  }, [draftConfig, upsertRun]);
+  }, [draftConfig, activeWorkspace, agentConfigs, upsertRun]);
+
+  const handleChangeAgentConfig = useCallback(
+    (key: AgentKey, patch: Partial<AgentSettingDraft>) => {
+      setAgentConfigs((prev) => ({
+        ...prev,
+        [key]: { ...prev[key], ...patch },
+      }));
+    },
+    []
+  );
 
   const handleResumeRun = useCallback(
     async (payload: Record<string, unknown>) => {
@@ -257,13 +438,10 @@ export function App() {
           </button>
           <button
             type="button"
-            className="rail-btn"
-            title="Execution mode settings"
-            aria-label="Execution mode settings"
-            onClick={() => {
-              setStudioCollapsed(false);
-              setStudioTab("run");
-            }}
+            className={`rail-btn ${agentModalOpen ? "active" : ""}`}
+            title="Agent models & effort settings"
+            aria-label="Agent models and effort settings"
+            onClick={() => setAgentModalOpen(true)}
           >
             <Settings size={16} strokeWidth={1.6} />
           </button>
@@ -275,10 +453,45 @@ export function App() {
         <header className="editor-navbar">
           <div className="nav-left">
             <div className="nav-breadcrumb">
-              <span className="nav-owner">
-                <FolderGit2 size={15} strokeWidth={1.6} />
-                <span>Workspace</span>
-              </span>
+              <WorkspaceSwitcher
+                workspaces={workspaces}
+                activeWorkspace={activeWorkspace}
+                defaultVerifyCommands={health?.defaults.verifyCommands ?? []}
+                inspections={workspaceInspections}
+                onSelectWorkspace={(id) => {
+                  setActiveWorkspaceId(id);
+                  const picked = workspaces.find((ws) => ws.id === id);
+                  if (picked) {
+                    setDraftConfig((prev) => ({ ...prev, repoPath: picked.path }));
+                  }
+                }}
+                onAddWorkspace={(ws) => {
+                  setWorkspaces((prev) => [...prev, ws]);
+                  setActiveWorkspaceId(ws.id);
+                  setDraftConfig((prev) => ({ ...prev, repoPath: ws.path }));
+                }}
+                onUpdateWorkspace={(id, patch) => {
+                  setWorkspaces((prev) =>
+                    prev.map((ws) => (ws.id === id ? { ...ws, ...patch } : ws))
+                  );
+                }}
+                onRemoveWorkspace={(id) => {
+                  setWorkspaces((prev) => {
+                    const next = prev.filter((ws) => ws.id !== id);
+                    if (activeWorkspaceId === id && next[0]) {
+                      setActiveWorkspaceId(next[0].id);
+                      setDraftConfig((d) => ({ ...d, repoPath: next[0]!.path }));
+                    }
+                    return next;
+                  });
+                }}
+                onInspectionLoaded={(pathKey, info) => {
+                  setWorkspaceInspections((prev) => ({
+                    ...prev,
+                    [pathKey]: info,
+                  }));
+                }}
+              />
               <span className="nav-slash">/</span>
               <span className="nav-title">AGY · Codex Flow</span>
             </div>
@@ -391,6 +604,8 @@ export function App() {
               run={activeRun}
               selectedNodeId={selectedNodeId}
               dryRun={draftConfig.dryRun}
+              agentConfigs={agentConfigs}
+              modelCatalog={modelCatalog}
               onSelectNode={handleSelectNode}
               onStopRun={() => void handleStopRun()}
               onFocusHitl={() => {
@@ -445,15 +660,34 @@ export function App() {
           studioTab={studioTab}
           selectedNodeId={selectedNodeId}
           draftConfig={draftConfig}
+          activeWorkspace={activeWorkspace}
+          activeInspection={workspaceInspections[activeWorkspace.path] ?? null}
+          modelCatalog={modelCatalog}
+          agentConfigs={agentConfigs}
+          refreshingModels={refreshingModels}
           onChangeStudioTab={setStudioTab}
           onChangeDraft={(patch) =>
             setDraftConfig((prev) => ({ ...prev, ...patch }))
           }
+          onChangeAgentConfig={handleChangeAgentConfig}
+          onRefreshModels={() => void loadModels(true)}
+          onOpenAgentModal={() => setAgentModalOpen(true)}
           onLaunchRun={handleLaunchRun}
           onResumeRun={handleResumeRun}
           onCollapse={() => setStudioCollapsed(true)}
         />
       ) : null}
+
+      <AgentConfigModal
+        open={agentModalOpen}
+        configs={agentConfigs}
+        catalog={modelCatalog}
+        refreshing={refreshingModels}
+        onChangeAgent={handleChangeAgentConfig}
+        onResetAll={() => setAgentConfigs(EMPTY_AGENT_CONFIGS)}
+        onRefreshModels={() => void loadModels(true)}
+        onClose={() => setAgentModalOpen(false)}
+      />
     </div>
   );
 }
