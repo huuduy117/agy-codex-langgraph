@@ -17,15 +17,30 @@ import type { SavedWorkspace, WorkspaceInspection } from "../types";
 import { FolderBrowserModal } from "./FolderBrowserModal";
 
 interface WorkspaceSwitcherProps {
+  open: boolean;
+  browserOpen: boolean;
   workspaces: SavedWorkspace[];
   activeWorkspace: SavedWorkspace;
   defaultVerifyCommands: string[];
   inspections: Record<string, WorkspaceInspection>;
+  onOpenChange: (open: boolean) => void;
+  onBrowserOpenChange: (open: boolean) => void;
   onSelectWorkspace: (id: string) => void;
   onAddWorkspace: (ws: SavedWorkspace) => void;
   onUpdateWorkspace: (id: string, patch: Partial<SavedWorkspace>) => void;
   onRemoveWorkspace: (id: string) => void;
   onInspectionLoaded: (pathKey: string, info: WorkspaceInspection) => void;
+}
+
+function cleanPathText(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
 }
 
 function splitVerifyLines(raw: string): string[] {
@@ -36,18 +51,20 @@ function splitVerifyLines(raw: string): string[] {
 }
 
 export function WorkspaceSwitcher({
+  open,
+  browserOpen,
   workspaces,
   activeWorkspace,
   defaultVerifyCommands,
   inspections,
+  onOpenChange,
+  onBrowserOpenChange,
   onSelectWorkspace,
   onAddWorkspace,
   onUpdateWorkspace,
   onRemoveWorkspace,
   onInspectionLoaded,
 }: WorkspaceSwitcherProps) {
-  const [open, setOpen] = useState(false);
-  const [browserOpen, setBrowserOpen] = useState(false);
   const [draftPath, setDraftPath] = useState("");
   const [draftVerifyText, setDraftVerifyText] = useState("");
   const [draftInspect, setDraftInspect] = useState<WorkspaceInspection | null>(
@@ -85,12 +102,12 @@ export function WorkspaceSwitcher({
     const onPointerDown = (e: MouseEvent) => {
       if (browserOpen) return;
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false);
+        onOpenChange(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !browserOpen) {
-        setOpen(false);
+        onOpenChange(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -99,10 +116,10 @@ export function WorkspaceSwitcher({
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, browserOpen]);
+  }, [open, browserOpen, onOpenChange]);
 
   const handleInspectDraft = async (targetPath: string) => {
-    const trimmed = targetPath.trim();
+    const trimmed = cleanPathText(targetPath);
     if (!trimmed) {
       setInspectError("Enter or browse a folder path first.");
       setDraftInspect(null);
@@ -125,8 +142,69 @@ export function WorkspaceSwitcher({
     }
   };
 
+  const commitWorkspaceFromInspection = (
+    info: WorkspaceInspection,
+    customVerifyCommands?: string[]
+  ) => {
+    const existing = workspaces.find(
+      (ws) => ws.path.toLowerCase() === info.path.toLowerCase()
+    );
+    if (existing) {
+      onInspectionLoaded(info.path, info);
+      onSelectWorkspace(existing.id);
+      setDraftPath("");
+      setDraftVerifyText("");
+      setDraftInspect(null);
+      setInspectError(null);
+      onOpenChange(false);
+      return;
+    }
+
+    const verifyCommands =
+      customVerifyCommands !== undefined
+        ? customVerifyCommands
+        : info.suggestedVerifyCommands;
+
+    const created: SavedWorkspace = {
+      id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: info.name,
+      path: info.path,
+      verifyCommands,
+    };
+    onInspectionLoaded(info.path, info);
+    onAddWorkspace(created);
+    setDraftPath("");
+    setDraftVerifyText("");
+    setDraftInspect(null);
+    setInspectError(null);
+    onOpenChange(false);
+  };
+
+  const handleSelectFolderImmediately = async (selectedPath: string) => {
+    const cleaned = cleanPathText(selectedPath);
+    setInspectingDraft(true);
+    setInspectError(null);
+    try {
+      const info = await inspectWorkspaceApi(cleaned);
+      if (!info.exists || !info.isDirectory) {
+        setDraftPath(cleaned);
+        setDraftInspect(info);
+        setInspectError(info.error ?? "Selected path is not a valid directory.");
+        onOpenChange(true);
+        return;
+      }
+      commitWorkspaceFromInspection(info);
+    } catch (err) {
+      setDraftPath(cleaned);
+      setInspectError(err instanceof Error ? err.message : String(err));
+      onOpenChange(true);
+    } finally {
+      setInspectingDraft(false);
+    }
+  };
+
   const handleAddWorkspace = async () => {
-    const trimmed = draftPath.trim();
+    const trimmed = cleanPathText(draftPath);
     if (!trimmed) {
       setInspectError("Enter or browse a folder path first.");
       return;
@@ -153,34 +231,14 @@ export function WorkspaceSwitcher({
       return;
     }
 
-    const existing = workspaces.find(
-      (ws) => ws.path.toLowerCase() === info!.path.toLowerCase()
-    );
-    if (existing) {
-      onInspectionLoaded(info.path, info);
-      onSelectWorkspace(existing.id);
-      setDraftPath("");
-      setDraftVerifyText("");
-      setDraftInspect(null);
-      setOpen(false);
-      return;
-    }
-
     const verifyCommands = splitVerifyLines(draftVerifyText);
-    const created: SavedWorkspace = {
-      id: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      name: info.name,
-      path: info.path,
-      verifyCommands,
-    };
-    onInspectionLoaded(info.path, info);
-    onAddWorkspace(created);
-    setDraftPath("");
-    setDraftVerifyText("");
-    setDraftInspect(null);
-    setInspectError(null);
-    setOpen(false);
+    commitWorkspaceFromInspection(info, verifyCommands);
   };
+
+  const isDraftKnownInvalid =
+    draftInspect !== null &&
+    draftInspect.path.toLowerCase() === cleanPathText(draftPath).toLowerCase() &&
+    (!draftInspect.exists || !draftInspect.isDirectory);
 
   return (
     <div className="ws-switcher-wrap" ref={rootRef}>
@@ -191,7 +249,7 @@ export function WorkspaceSwitcher({
         aria-haspopup="dialog"
         data-testid="workspace-switcher-trigger"
         title={activeWorkspace.path || "Select workspace"}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => onOpenChange(!open)}
       >
         <FolderGit2 size={15} strokeWidth={1.6} color="#DC7D56" />
         <span className="ws-trigger-name">
@@ -260,6 +318,7 @@ export function WorkspaceSwitcher({
                         if (!inspections[ws.path]) {
                           void refreshActiveInspection(ws.path);
                         }
+                        onOpenChange(false);
                       }}
                     >
                       <span className="ws-item-check">
@@ -397,7 +456,7 @@ export function WorkspaceSwitcher({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    void handleInspectDraft(draftPath);
+                    void handleAddWorkspace();
                   }
                 }}
               />
@@ -405,7 +464,7 @@ export function WorkspaceSwitcher({
                 type="button"
                 className="btn"
                 data-testid="browse-folder-btn"
-                onClick={() => setBrowserOpen(true)}
+                onClick={() => onBrowserOpenChange(true)}
               >
                 <FolderOpen size={13} strokeWidth={1.6} />
                 <span>Browse</span>
@@ -471,7 +530,7 @@ export function WorkspaceSwitcher({
               type="button"
               className="btn btn-coral"
               data-testid="add-workspace-submit"
-              disabled={inspectingDraft || !draftPath.trim()}
+              disabled={inspectingDraft || !cleanPathText(draftPath) || isDraftKnownInvalid}
               onClick={() => void handleAddWorkspace()}
             >
               <Plus size={14} strokeWidth={2} />
@@ -483,13 +542,11 @@ export function WorkspaceSwitcher({
 
       <FolderBrowserModal
         open={browserOpen}
-        initialPath={draftPath || activeWorkspace.path}
+        initialPath={cleanPathText(draftPath) || activeWorkspace.path}
         onSelect={(selected) => {
-          setDraftPath(selected);
-          setDraftVerifyText("");
-          void handleInspectDraft(selected);
+          void handleSelectFolderImmediately(selected);
         }}
-        onClose={() => setBrowserOpen(false)}
+        onClose={() => onBrowserOpenChange(false)}
       />
     </div>
   );

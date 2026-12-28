@@ -7,6 +7,7 @@ import {
   CircleAlert,
   Cpu,
   FolderGit2,
+  FolderOpen,
   Info,
   Loader2,
   Sparkles,
@@ -50,6 +51,8 @@ interface StudioPanelProps {
   onChangeAgentConfig: (key: AgentKey, patch: Partial<AgentSettingDraft>) => void;
   onRefreshModels: () => void;
   onOpenAgentModal: () => void;
+  onOpenWorkspaceMenu: () => void;
+  onOpenFolderBrowser: () => void;
   onLaunchRun: () => Promise<void>;
   onResumeRun: (payload: Record<string, unknown>) => Promise<void>;
   onCollapse: () => void;
@@ -496,6 +499,8 @@ export function StudioPanel({
   onChangeAgentConfig,
   onRefreshModels,
   onOpenAgentModal,
+  onOpenWorkspaceMenu,
+  onOpenFolderBrowser,
   onLaunchRun,
   onResumeRun,
   onCollapse,
@@ -881,23 +886,38 @@ export function StudioPanel({
           </label>
         </div>
 
-        <div
-          className="composer-ws-strip"
-          title={activeWorkspace.path || health?.defaults.repoPath || ""}
-        >
-          <FolderGit2 size={12} strokeWidth={1.7} color="#84848D" />
-          <span className="composer-ws-path">
-            {activeWorkspace.path || health?.defaults.repoPath || "No workspace selected"}
-          </span>
-          {activeInspection?.isGitRepo && activeInspection.branch ? (
-            <span className="tag-pill" style={{ height: 18, fontSize: 10.5 }}>
-              {activeInspection.branch}
+        <div className="composer-ws-strip">
+          <button
+            type="button"
+            className="composer-ws-main"
+            data-testid="composer-ws-trigger"
+            title={`${activeWorkspace.path || health?.defaults.repoPath || ""} — Click to switch workspace`}
+            onClick={onOpenWorkspaceMenu}
+          >
+            <FolderGit2 size={12} strokeWidth={1.7} color="#DC7D56" />
+            <span className="composer-ws-path">
+              {activeWorkspace.path || health?.defaults.repoPath || "Select workspace"}
             </span>
-          ) : !draftConfig.dryRun && activeInspection && !activeInspection.isGitRepo ? (
-            <span className="tag-pill coral" style={{ height: 18, fontSize: 10.5 }}>
-              non-git
-            </span>
-          ) : null}
+            {activeInspection?.isGitRepo && activeInspection.branch ? (
+              <span className="tag-pill" style={{ height: 18, fontSize: 10.5 }}>
+                {activeInspection.branch}
+              </span>
+            ) : !draftConfig.dryRun && activeInspection && !activeInspection.isGitRepo ? (
+              <span className="tag-pill coral" style={{ height: 18, fontSize: 10.5 }}>
+                non-git
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            className="composer-ws-browse"
+            data-testid="composer-browse-workspace-btn"
+            title="Browse and select a local workspace folder"
+            onClick={onOpenFolderBrowser}
+          >
+            <FolderOpen size={12} strokeWidth={1.7} />
+            <span>Browse</span>
+          </button>
         </div>
 
         {launchError ? <div className="hitl-error">{launchError}</div> : null}

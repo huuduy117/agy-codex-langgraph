@@ -1896,11 +1896,29 @@ select {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px;
+  padding: 3px 4px 3px 8px;
   border-radius: 7px;
   background: var(--bg-chrome);
   border: 1px solid var(--border-shell);
   min-width: 0;
+  transition: border-color 140ms ease;
+}
+
+.composer-ws-strip:hover {
+  border-color: var(--border-control);
+}
+
+.composer-ws-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 3px 0;
+  text-align: left;
+  cursor: pointer;
 }
 
 .composer-ws-path {
@@ -1908,10 +1926,33 @@ select {
   min-width: 0;
   font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.composer-ws-browse {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-control);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.composer-ws-browse:hover {
+  border-color: var(--accent-coral);
+  color: var(--text-primary);
+  background: var(--surface-agent);
 }
 
 .run-cfg-grid {

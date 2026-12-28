@@ -124,6 +124,8 @@ export function App() {
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [logsPinned, setLogsPinned] = useState(false);
   const [agentModalOpen, setAgentModalOpen] = useState(false);
+  const [wsMenuOpen, setWsMenuOpen] = useState(false);
+  const [wsBrowserOpen, setWsBrowserOpen] = useState(false);
 
   const [workspaces, setWorkspaces] = useState<SavedWorkspace[]>(() =>
     loadStoredWorkspaces()
@@ -454,10 +456,14 @@ export function App() {
           <div className="nav-left">
             <div className="nav-breadcrumb">
               <WorkspaceSwitcher
+                open={wsMenuOpen}
+                browserOpen={wsBrowserOpen}
                 workspaces={workspaces}
                 activeWorkspace={activeWorkspace}
                 defaultVerifyCommands={health?.defaults.verifyCommands ?? []}
                 inspections={workspaceInspections}
+                onOpenChange={setWsMenuOpen}
+                onBrowserOpenChange={setWsBrowserOpen}
                 onSelectWorkspace={(id) => {
                   setActiveWorkspaceId(id);
                   const picked = workspaces.find((ws) => ws.id === id);
@@ -672,6 +678,8 @@ export function App() {
           onChangeAgentConfig={handleChangeAgentConfig}
           onRefreshModels={() => void loadModels(true)}
           onOpenAgentModal={() => setAgentModalOpen(true)}
+          onOpenWorkspaceMenu={() => setWsMenuOpen(true)}
+          onOpenFolderBrowser={() => setWsBrowserOpen(true)}
           onLaunchRun={handleLaunchRun}
           onResumeRun={handleResumeRun}
           onCollapse={() => setStudioCollapsed(true)}

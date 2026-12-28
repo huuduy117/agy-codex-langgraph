@@ -574,7 +574,13 @@ export async function createWorkflowServer(
         const params = parsed.data;
         const threadId = randomUUID();
         const now = new Date().toISOString();
-        const repoPath = params.repoPath || process.cwd();
+        const rawRepo = params.repoPath?.trim() ?? "";
+        const unquotedRepo =
+          (rawRepo.startsWith('"') && rawRepo.endsWith('"')) ||
+          (rawRepo.startsWith("'") && rawRepo.endsWith("'"))
+            ? rawRepo.slice(1, -1).trim()
+            : rawRepo;
+        const repoPath = unquotedRepo || process.cwd();
         const maxIterations = params.maxIterations ?? envConfig.maxIterations;
         const verifyCommands =
           params.verifyCommands && params.verifyCommands.length > 0

@@ -71,11 +71,22 @@ async function hasGitMarker(dirPath: string): Promise<boolean> {
   }
 }
 
+function cleanUserPathInput(raw?: string): string {
+  let trimmed = raw?.trim() ?? "";
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export async function listDirectoryEntries(
   targetPath?: string
 ): Promise<FsListResult> {
-  const raw = targetPath?.trim();
-  const resolved = path.resolve(raw && raw.length > 0 ? raw : process.cwd());
+  const raw = cleanUserPathInput(targetPath);
+  const resolved = path.resolve(raw.length > 0 ? raw : process.cwd());
 
   let info;
   try {
@@ -194,7 +205,7 @@ export async function inspectWorkspace(
   targetPath: string,
   runner: SubprocessRunnerFn = runSubprocess
 ): Promise<WorkspaceInspection> {
-  const trimmed = targetPath.trim();
+  const trimmed = cleanUserPathInput(targetPath);
   if (!trimmed) {
     return {
       path: "",

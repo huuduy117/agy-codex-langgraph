@@ -115,6 +115,19 @@ describe("workspaceService", () => {
     expect(missingInfo.isDirectory).toBe(false);
     expect(missingInfo.isGitRepo).toBe(false);
   });
+
+  it("strips surrounding quotes pasted from Windows Copy as path in both listDirectoryEntries and inspectWorkspace", async () => {
+    const dir = await makeTempDir("agy-ws-quoted-");
+    const quoted = `"${dir}"`;
+
+    const listed = await listDirectoryEntries(quoted);
+    expect(listed.currentPath).toBe(path.resolve(dir));
+
+    const inspected = await inspectWorkspace(quoted);
+    expect(inspected.exists).toBe(true);
+    expect(inspected.isDirectory).toBe(true);
+    expect(inspected.path).toBe(path.resolve(dir));
+  });
 });
 
 describe("modelCatalog", () => {
