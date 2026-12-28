@@ -1,4 +1,5 @@
 import type { EnvConfig } from "../config/env.js";
+import { DeterministicVerifier } from "../verify/verifier.js";
 import { AgyCliAdapter } from "./agyCliAdapter.js";
 import { CodexCliAdapter } from "./codexCliAdapter.js";
 import {
@@ -67,6 +68,13 @@ export function createAdapters(
     });
   }
 
-  const verifier = options.realVerifier ?? new MockVerifier({ scenario });
+  const verifier =
+    options.realVerifier ??
+    new DeterministicVerifier({
+      verifyCommands: config.verifyCommands,
+      verifyTimeoutMs: config.verifyTimeoutMs,
+      maxDiffChars: config.maxDiffChars,
+      maxErrorTailChars: config.maxErrorTailChars,
+    });
   return { agy, codex, verifier };
 }

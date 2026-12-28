@@ -19,6 +19,7 @@ export interface ParsedGitStatusEntry {
 }
 
 export interface WorkspaceGuardInspection {
+  worktreeRoot: string;
   changedFiles: string[];
   outOfScopeFiles: string[];
   untrackedChangedFiles: string[];
@@ -172,9 +173,22 @@ export class WorkspaceGuard {
     return res;
   }
 
-  async captureBaseline(repoPath: string): Promise<WorkspaceSnapshot> {
-    const headRes = await this.runGit(
+  async resolveWorktreeRoot(repoPath: string): Promise<string> {
+    const res = await this.runGit(
       repoPath,
+      ["rev-parse", "--show-toplevel"],
+      true
+    );
+    if (res.exitCode === 0 && res.stdout.trim().length > 0) {
+      return path.resolve(res.stdout.trim());
+    }
+    return path.resolve(repoPath);
+  }
+
+  async captureBaseline(repoPath: string): Promise<WorkspaceSnapshot> {
+    const worktreeRoot = await this.resolveWorktreeRoot(repoPath);
+    const headRes = await this.runGit(
+      worktreeRoot,
       ["rev-parse", "--verify", "HEAD"],
       true
     );
@@ -183,7 +197,7 @@ export class WorkspaceGuard {
         ? headRes.stdout.trim()
         : null;
 
-    const statusRes = await this.runGit(repoPath, [
+    const statusRes = await this.runGit(worktreeRoot, [
       "status",
       "--porcelain=v1",
       "-uall",
@@ -192,7 +206,7 @@ export class WorkspaceGuard {
     const statusEntries = parseGitStatusPorcelainZ(statusRes.stdout);
 
     const lsFilesRes = await this.runGit(
-      repoPath,
+      worktreeRoot,
       ["ls-files", "-s", "-z"],
       true
     );
@@ -204,7 +218,10 @@ export class WorkspaceGuard {
     const entries: Record<string, WorkspaceFileEntry> = {};
 
     const recordPath = async (relPath: string, statusCode: string) => {
-      const { exists, workingSha256 } = await hashWorkingFile(repoPath, relPath);
+      const { exists, workingSha256 } = await hashWorkingFile(
+        worktreeRoot,
+        relPath
+      );
       entries[relPath] = {
         statusCode,
         exists,
@@ -231,7 +248,8 @@ export class WorkspaceGuard {
     baseline: WorkspaceSnapshot | null,
     allowedFiles: readonly string[]
   ): Promise<WorkspaceGuardInspection> {
-    const current = await this.captureBaseline(repoPath);
+    const worktreeRoot = await this.resolveWorktreeRoot(repoPath);
+    const current = await this.captureBaseline(worktreeRoot);
     const base: WorkspaceSnapshot = baseline ?? {
       headCommit: current.headCommit,
       entries: {},
@@ -269,6 +287,7 @@ export class WorkspaceGuard {
     );
 
     return {
+      worktreeRoot,
       changedFiles,
       outOfScopeFiles,
       untrackedChangedFiles: untrackedChangedFiles.sort(),

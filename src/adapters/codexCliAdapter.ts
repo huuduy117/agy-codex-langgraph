@@ -124,6 +124,35 @@ function extractLastMessageFromJsonl(stdout: string): string {
   return lastAgentText || stdout;
 }
 
+function sanitizeExtraArgsForReadOnlyRetry(
+  extraArgs: readonly string[]
+): string[] {
+  const sanitized: string[] = [];
+  for (let i = 0; i < extraArgs.length; i++) {
+    const arg = extraArgs[i]!;
+    if (
+      arg === "-s" ||
+      arg === "--sandbox" ||
+      arg === "--approvals-reviewer"
+    ) {
+      i++; // Skip the flag's value token as well
+      continue;
+    }
+    if (
+      arg.startsWith("--sandbox=") ||
+      arg.startsWith("-s=") ||
+      arg.startsWith("--approvals-reviewer=") ||
+      arg === "--approve-for-me" ||
+      arg === "--dangerously-bypass-approvals-and-sandbox" ||
+      arg === "--full-auto"
+    ) {
+      continue;
+    }
+    sanitized.push(arg);
+  }
+  return sanitized;
+}
+
 export class CodexCliAdapter implements CodexAdapter {
   readonly name = "CodexCliAdapter";
 
@@ -173,7 +202,11 @@ export class CodexCliAdapter implements CodexAdapter {
       args.push("--effort", this.options.effort);
     }
     if (this.options.extraArgs && this.options.extraArgs.length > 0) {
-      args.push(...this.options.extraArgs);
+      const safeExtraArgs =
+        attempt > 0
+          ? sanitizeExtraArgsForReadOnlyRetry(this.options.extraArgs)
+          : this.options.extraArgs;
+      args.push(...safeExtraArgs);
     }
 
     // Trailing "-" instructs `codex exec` to read the full prompt from stdin

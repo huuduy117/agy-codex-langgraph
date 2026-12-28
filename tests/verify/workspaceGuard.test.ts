@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runSubprocess } from "../../src/adapters/subprocess.js";
-import { DeterministicVerifier } from "../../src/verify/verifier.js";
+import {
+  DeterministicVerifier,
+  readBoundedFilePrefix,
+} from "../../src/verify/verifier.js";
 import {
   WorkspaceGuard,
   parseGitStatusPorcelainZ,
@@ -243,5 +246,79 @@ describe("DeterministicVerifier diff scoping, truncation, and fail-fast", () => 
     expect(guardrailFail.verifyResult.exitCode).toBe(2);
     expect(guardrailFail.verifyResult.outOfScopeFiles).toContain("outside.txt");
     expect(guardrailFail.verifyResult.rawErrorTail).not.toContain("TAIL_CRITICAL_ERROR");
+  });
+
+  it("resolves Git worktree root (--show-toplevel) when repoPath is a subdirectory and detects SHA-256 overwrite + untracked preview", async () => {
+    const repo = await createTempGitRepo();
+    const subDir = path.join(repo, "packages", "app");
+    await mkdir(subDir, { recursive: true });
+    await writeFile(path.join(repo, "outside.txt"), "dirty v1\n", "utf8");
+
+    const verifier = new DeterministicVerifier({
+      verifyCommands: [`"${process.execPath}" -e "process.exit(0)"`],
+      verifyTimeoutMs: 10_000,
+      maxDiffChars: 24_000,
+      maxErrorTailChars: 8_000,
+    });
+
+    const baseline = await verifier.captureBaseline(subDir);
+    expect(baseline.entries["outside.txt"]?.exists).toBe(true);
+    expect(baseline.entries["outside.txt"]?.workingSha256).toBeTruthy();
+
+    // Create a new untracked file inside packages/app and also overwrite outside.txt
+    await writeFile(path.join(subDir, "new.ts"), "export const sub = 1;\n", "utf8");
+    await writeFile(path.join(repo, "outside.txt"), "dirty v2 overwritten\n", "utf8");
+
+    const outcome = await verifier.verify({
+      repoPath: subDir,
+      plan: {
+        steps: ["Create packages/app/new.ts"],
+        allowedFiles: ["packages/app/new.ts"],
+        acceptanceCriteria: ["Passes"],
+      },
+      baseline,
+      iteration: 1,
+    });
+
+    expect(outcome.verifyResult.passed).toBe(false);
+    expect(outcome.verifyResult.outOfScopeFiles).toContain("outside.txt");
+    expect(outcome.diff).toContain("export const sub = 1;");
+  });
+
+  it("reads only bounded prefix bytes of huge untracked files without buffering the whole file", async () => {
+    const repo = await createTempGitRepo();
+    const verifier = new DeterministicVerifier({
+      verifyCommands: [`"${process.execPath}" -e "process.exit(0)"`],
+      verifyTimeoutMs: 10_000,
+      maxDiffChars: 24_000,
+      maxErrorTailChars: 8_000,
+    });
+
+    const baseline = await verifier.captureBaseline(repo);
+    const largeContent = "LINE_PREFIX\n" + "A".repeat(64 * 1024) + "\nEND_MARKER";
+    await writeFile(path.join(repo, "big-untracked.txt"), largeContent, "utf8");
+
+    const outcome = await verifier.verify({
+      repoPath: repo,
+      plan: {
+        steps: ["Create big-untracked.txt"],
+        allowedFiles: ["big-untracked.txt"],
+        acceptanceCriteria: ["Passes"],
+      },
+      baseline,
+      iteration: 1,
+    });
+
+    expect(outcome.verifyResult.passed).toBe(true);
+    expect(outcome.diff).toContain("LINE_PREFIX");
+    expect(outcome.diff).toContain("untracked file preview truncated at 8192 bytes");
+    expect(outcome.diff).not.toContain("END_MARKER");
+
+    const bounded = await readBoundedFilePrefix(
+      path.join(repo, "big-untracked.txt"),
+      64
+    );
+    expect(bounded.buffer.length).toBe(64);
+    expect(bounded.totalSize).toBe(Buffer.byteLength(largeContent, "utf8"));
   });
 });

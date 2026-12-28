@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { AgyCliAdapter } from "../../src/adapters/agyCliAdapter.js";
 import { CodexCliAdapter } from "../../src/adapters/codexCliAdapter.js";
 import { createAdapters } from "../../src/adapters/factory.js";
+import { DeterministicVerifier } from "../../src/verify/verifier.js";
 import {
   SubprocessExecutionError,
   type SubprocessOptions,
@@ -315,6 +316,72 @@ describe("CodexCliAdapter", () => {
     expect(failCalls).toBe(1);
     await expect(stat(failTempDir)).rejects.toThrow();
   });
+
+  it("strips sandbox and approval override flags from extraArgs during schema retry (attempt > 0)", async () => {
+    const calls: SubprocessOptions[] = [];
+    const runner = async (opts: SubprocessOptions): Promise<SubprocessResult> => {
+      calls.push(opts);
+      const outFile = opts.args[opts.args.indexOf("-o") + 1]!;
+      if (calls.length === 1) {
+        await writeFile(outFile, "{bad json", "utf8");
+      } else {
+        await writeFile(
+          outFile,
+          JSON.stringify({
+            status: "COMPLETED",
+            summary: "Repaired JSON summary",
+            modifiedFiles: ["src/a.ts"],
+          }),
+          "utf8"
+        );
+      }
+      return {
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 15,
+      };
+    };
+
+    const adapter = new CodexCliAdapter(
+      {
+        bin: "codex",
+        sandbox: "workspace-write",
+        approveForMe: true,
+        extraArgs: [
+          "-s",
+          "danger-full-access",
+          "--sandbox=workspace-write",
+          "--approve-for-me",
+          "--dangerously-bypass-approvals-and-sandbox",
+          "--profile",
+          "ci",
+        ],
+        timeoutMs: 10_000,
+      },
+      runner
+    );
+
+    const res = await adapter.execute({
+      task: "Fix bug",
+      repoPath: "C:\\fake\\repo",
+      plan: { steps: ["s"], allowedFiles: ["src/a.ts"], acceptanceCriteria: ["c"] },
+      iteration: 1,
+    });
+
+    expect(res.status).toBe("COMPLETED");
+    expect(calls).toHaveLength(2);
+    const retryArgs = calls[1]!.args;
+    expect(retryArgs[retryArgs.indexOf("-s") + 1]).toBe("read-only");
+    expect(retryArgs).not.toContain("danger-full-access");
+    expect(retryArgs).not.toContain("--sandbox=workspace-write");
+    expect(retryArgs).not.toContain("--approve-for-me");
+    expect(retryArgs).not.toContain("--dangerously-bypass-approvals-and-sandbox");
+    expect(retryArgs).toContain("--profile");
+    expect(retryArgs).toContain("ci");
+  });
 });
 
 describe("createAdapters factory", () => {
@@ -334,5 +401,10 @@ describe("createAdapters factory", () => {
     });
     expect(bundle.agy.name).toBe("MockAgyAdapter");
     expect(bundle.codex.name).toBe("MockCodexAdapter");
+  });
+
+  it("defaults to DeterministicVerifier (never MockVerifier) when dryRun is false and realVerifier is omitted", () => {
+    const bundle = createAdapters(loadEnvConfig({}));
+    expect(bundle.verifier).toBeInstanceOf(DeterministicVerifier);
   });
 });

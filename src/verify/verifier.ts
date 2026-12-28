@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import path from "node:path";
 import {
   runSubprocess,
@@ -32,22 +32,46 @@ export function truncateTail(text: string, maxChars: number): string {
   return `[...${omitted} leading chars omitted]\n${text.slice(-maxChars)}`;
 }
 
+export async function readBoundedFilePrefix(
+  filePath: string,
+  maxBytes: number
+): Promise<{ buffer: Buffer; totalSize: number }> {
+  const handle = await open(filePath, "r");
+  try {
+    const info = await handle.stat();
+    const toRead = Math.max(0, Math.min(info.size, maxBytes));
+    const buffer = Buffer.alloc(toRead);
+    if (toRead > 0) {
+      const { bytesRead } = await handle.read(buffer, 0, toRead, 0);
+      return {
+        buffer: bytesRead < toRead ? buffer.subarray(0, bytesRead) : buffer,
+        totalSize: info.size,
+      };
+    }
+    return { buffer, totalSize: info.size };
+  } finally {
+    await handle.close();
+  }
+}
+
 async function buildUntrackedPreview(
-  repoPath: string,
+  worktreeRoot: string,
   relPath: string,
   maxBytes = 8192
 ): Promise<string> {
   try {
-    const buf = await readFile(path.resolve(repoPath, relPath));
-    const slice = buf.subarray(0, maxBytes);
+    const { buffer: slice, totalSize } = await readBoundedFilePrefix(
+      path.resolve(worktreeRoot, relPath),
+      maxBytes
+    );
     if (slice.includes(0)) {
-      return `diff --git a/${relPath} b/${relPath}\nnew binary file (${buf.length} bytes)\n`;
+      return `diff --git a/${relPath} b/${relPath}\nnew binary file (${totalSize} bytes)\n`;
     }
     const text = slice.toString("utf8");
     const lines = text.split(/\r?\n/).map((line) => `+${line}`);
     const suffix =
-      buf.length > maxBytes
-        ? `\n[...untracked file preview truncated at ${maxBytes} bytes]`
+      totalSize > maxBytes
+        ? `[...untracked file preview truncated at ${maxBytes} bytes]`
         : "";
     return [
       `diff --git a/${relPath} b/${relPath}`,
@@ -158,8 +182,8 @@ export class DeterministicVerifier implements Verifier {
     );
 
     const diff = await this.collectScopedDiff(
-      input.repoPath,
-      input.baseline?.headCommit ?? inspection.currentHead,
+      inspection.worktreeRoot,
+      input.baseline ? input.baseline.headCommit : inspection.currentHead,
       inspection.changedFiles,
       inspection.untrackedChangedFiles
     );
