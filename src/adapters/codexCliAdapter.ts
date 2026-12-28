@@ -1,0 +1,243 @@
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { CodexSandboxMode } from "../config/env.js";
+import {
+  CodexExecutionSchema,
+  type CodexExecution,
+} from "../state/schemas.js";
+import {
+  runWithSchemaRetry,
+  toStrictJsonSchema,
+} from "./schemaEnforcer.js";
+import {
+  SubprocessExecutionError,
+  runSubprocess,
+} from "./subprocess.js";
+import { withTempRunDir } from "./tempFiles.js";
+import type {
+  CodexAdapter,
+  CodexExecuteRequest,
+  SubprocessRunnerFn,
+} from "./types.js";
+
+export interface CodexCliAdapterOptions {
+  bin: string;
+  sandbox: CodexSandboxMode;
+  approveForMe: boolean;
+  model?: string;
+  effort?: string;
+  extraArgs?: string[];
+  timeoutMs: number;
+  maxRetries?: number;
+}
+
+function buildCodexPrompt(
+  input: CodexExecuteRequest,
+  attempt: number,
+  retryFeedback?: string
+): string {
+  if (attempt > 0) {
+    return [
+      "SCHEMA REPAIR MODE (READ-ONLY SANDBOX).",
+      "Do not modify or rewrite any files in the repository.",
+      "Inspect the current workspace changes from your previous execution and return ONLY a single valid JSON object matching the required output schema (`status`, `summary`, `modifiedFiles`).",
+      "",
+      "=== SCHEMA VALIDATION FEEDBACK ===",
+      retryFeedback ?? "Previous output was not valid JSON matching the schema.",
+    ].join("\n");
+  }
+
+  const sections = [
+    "You are Codex Worker, a disciplined implementation engineer.",
+    `Iteration: ${input.iteration}`,
+    "",
+    "STRICT SCOPE RULES:",
+    "- You may ONLY create, edit, or delete files explicitly listed in ALLOWED FILES below.",
+    "- Do NOT expand scope or touch any file outside ALLOWED FILES.",
+    "- Do NOT run git commit or modify git HEAD.",
+    "- Finish by returning ONLY a JSON object matching the output schema (`status`, `summary`, `modifiedFiles`).",
+    "",
+    "=== TASK ===",
+    input.task,
+    "",
+    "=== PLAN STEPS ===",
+    input.plan.steps.map((s, i) => `${i + 1}. ${s}`).join("\n"),
+    "",
+    "=== ALLOWED FILES (EXACT PATHS ONLY) ===",
+    input.plan.allowedFiles.join("\n"),
+    "",
+    "=== ACCEPTANCE CRITERIA ===",
+    input.plan.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join("\n"),
+  ];
+
+  if (input.reviewFeedback) {
+    sections.push(
+      "",
+      "=== REVIEW FEEDBACK FROM PREVIOUS ITERATION ===",
+      `Decision: ${input.reviewFeedback.decision}`,
+      "Issues:",
+      ...input.reviewFeedback.issues.map((issue) => `- ${issue}`),
+      `Instructions: ${input.reviewFeedback.instructions}`
+    );
+  }
+
+  if (input.humanGuidance) {
+    sections.push(
+      "",
+      "=== HUMAN ESCALATION GUIDANCE ===",
+      input.humanGuidance
+    );
+  }
+
+  return sections.join("\n");
+}
+
+function extractLastMessageFromJsonl(stdout: string): string {
+  const lines = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  let lastAgentText = "";
+
+  for (const line of lines) {
+    try {
+      const event = JSON.parse(line) as Record<string, unknown>;
+      if (event.item && typeof event.item === "object") {
+        const item = event.item as Record<string, unknown>;
+        if (
+          typeof item.text === "string" &&
+          (item.type === "agent_message" || item.type === "message")
+        ) {
+          lastAgentText = item.text;
+        }
+      } else if (typeof event.last_agent_message === "string") {
+        lastAgentText = event.last_agent_message;
+      } else if (typeof event.message === "string") {
+        lastAgentText = event.message;
+      }
+    } catch {
+      // Ignore non-JSON lines
+    }
+  }
+
+  return lastAgentText || stdout;
+}
+
+export class CodexCliAdapter implements CodexAdapter {
+  readonly name = "CodexCliAdapter";
+
+  constructor(
+    private readonly options: CodexCliAdapterOptions,
+    private readonly runner: SubprocessRunnerFn = runSubprocess
+  ) {}
+
+  private buildArgs(
+    repoPath: string,
+    schemaPath: string,
+    lastMessagePath: string,
+    attempt: number
+  ): string[] {
+    // On schema retry attempts (> 0), force OS-level read-only sandbox and omit --approve-for-me
+    const effectiveSandbox: CodexSandboxMode =
+      attempt > 0 ? "read-only" : this.options.sandbox;
+
+    const args = [
+      "exec",
+      "-C",
+      repoPath,
+      "-s",
+      effectiveSandbox,
+      "--ephemeral",
+      "--color",
+      "never",
+      "--output-schema",
+      schemaPath,
+      "-o",
+      lastMessagePath,
+      "--json",
+    ];
+
+    if (
+      attempt === 0 &&
+      this.options.approveForMe &&
+      effectiveSandbox !== "read-only"
+    ) {
+      args.push("--approve-for-me");
+    }
+
+    if (this.options.model) {
+      args.push("--model", this.options.model);
+    }
+    if (this.options.effort) {
+      args.push("--effort", this.options.effort);
+    }
+    if (this.options.extraArgs && this.options.extraArgs.length > 0) {
+      args.push(...this.options.extraArgs);
+    }
+
+    // Trailing "-" instructs `codex exec` to read the full prompt from stdin
+    args.push("-");
+    return args;
+  }
+
+  async execute(
+    input: CodexExecuteRequest,
+    signal?: AbortSignal
+  ): Promise<CodexExecution> {
+    const jsonSchema = toStrictJsonSchema(CodexExecutionSchema);
+
+    return runWithSchemaRetry({
+      schema: CodexExecutionSchema,
+      maxRetries: this.options.maxRetries ?? 2,
+      invoke: async (attempt, retryFeedback) =>
+        withTempRunDir("codex-exec", async (dir) => {
+          const schemaPath = path.join(dir, "schema.json");
+          const lastMessagePath = path.join(dir, "last-message.json");
+          await writeFile(
+            schemaPath,
+            JSON.stringify(jsonSchema, null, 2),
+            "utf8"
+          );
+
+          const res = await this.runner({
+            command: this.options.bin,
+            args: this.buildArgs(
+              input.repoPath,
+              schemaPath,
+              lastMessagePath,
+              attempt
+            ),
+            cwd: input.repoPath,
+            stdin: buildCodexPrompt(input, attempt, retryFeedback),
+            timeoutMs: this.options.timeoutMs,
+            signal,
+          });
+
+          if (res.timedOut || res.aborted || res.exitCode !== 0) {
+            throw new SubprocessExecutionError(
+              `Codex worker failed (exit=${String(res.exitCode)}, timedOut=${res.timedOut}, aborted=${res.aborted}): ${res.stderr.trim() || res.stdout.slice(0, 300)}`,
+              {
+                command: this.options.bin,
+                exitCode: res.exitCode,
+                timedOut: res.timedOut,
+                aborted: res.aborted,
+                stderr: res.stderr,
+              }
+            );
+          }
+
+          let lastMessage = "";
+          try {
+            lastMessage = (await readFile(lastMessagePath, "utf8")).trim();
+          } catch {
+            // Fall through to JSONL stdout fallback
+          }
+
+          return lastMessage.length > 0
+            ? lastMessage
+            : extractLastMessageFromJsonl(res.stdout);
+        }),
+    });
+  }
+}

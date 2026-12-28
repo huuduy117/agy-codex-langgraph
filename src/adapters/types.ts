@@ -1,0 +1,89 @@
+import type {
+  CodexExecution,
+  Plan,
+  Review,
+  VerifyResult,
+  WorkspaceSnapshot,
+} from "../state/schemas.js";
+import type { SubprocessOptions, SubprocessResult } from "./subprocess.js";
+
+export type SubprocessRunnerFn = (
+  options: SubprocessOptions
+) => Promise<SubprocessResult>;
+
+export interface PlanRequest {
+  task: string;
+  repoPath: string;
+  repoContext: string;
+}
+
+export interface ReviewRequest {
+  task: string;
+  repoPath: string;
+  plan: Plan;
+  diff: string;
+  verifyResult: VerifyResult;
+  codexResult: CodexExecution | null;
+  iteration: number;
+  maxIterations: number;
+}
+
+export interface CodexExecuteRequest {
+  task: string;
+  repoPath: string;
+  plan: Plan;
+  iteration: number;
+  reviewFeedback?: Review | null;
+  humanGuidance?: string | null;
+}
+
+export interface VerifyRequest {
+  repoPath: string;
+  plan: Plan;
+  baseline: WorkspaceSnapshot | null;
+  iteration: number;
+}
+
+export interface VerifyOutcome {
+  diff: string;
+  verifyResult: VerifyResult;
+}
+
+export interface AgyAdapter {
+  readonly name: string;
+  plan(input: PlanRequest, signal?: AbortSignal): Promise<Plan>;
+  review(input: ReviewRequest, signal?: AbortSignal): Promise<Review>;
+}
+
+export interface CodexAdapter {
+  readonly name: string;
+  execute(
+    input: CodexExecuteRequest,
+    signal?: AbortSignal
+  ): Promise<CodexExecution>;
+}
+
+export interface Verifier {
+  captureBaseline(repoPath: string): Promise<WorkspaceSnapshot>;
+  verify(input: VerifyRequest, signal?: AbortSignal): Promise<VerifyOutcome>;
+}
+
+export interface AdapterBundle {
+  agy: AgyAdapter;
+  codex: CodexAdapter;
+  verifier: Verifier;
+}
+
+export class UnsupportedAdapterModeError extends Error {
+  readonly adapter: "agy" | "codex";
+  readonly mode: string;
+
+  constructor(adapter: "agy" | "codex", mode: string) {
+    super(
+      `Adapter "${adapter}" mode "${mode}" is reserved for v2 (HTTP API mode is not implemented in v1). Set ${adapter.toUpperCase()}_MODE=cli or mock.`
+    );
+    this.name = "UnsupportedAdapterModeError";
+    this.adapter = adapter;
+    this.mode = mode;
+  }
+}

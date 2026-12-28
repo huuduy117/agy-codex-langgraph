@@ -1,0 +1,338 @@
+import { stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { AgyCliAdapter } from "../../src/adapters/agyCliAdapter.js";
+import { CodexCliAdapter } from "../../src/adapters/codexCliAdapter.js";
+import { createAdapters } from "../../src/adapters/factory.js";
+import {
+  SubprocessExecutionError,
+  type SubprocessOptions,
+  type SubprocessResult,
+} from "../../src/adapters/subprocess.js";
+import { UnsupportedAdapterModeError } from "../../src/adapters/types.js";
+import { loadEnvConfig } from "../../src/config/env.js";
+
+describe("AgyCliAdapter", () => {
+  it("passes cwd: repoPath, exact AGY CLI flags, forbids globs in planner prompt, parses structured_output, and cleans up temp dir", async () => {
+    const calls: SubprocessOptions[] = [];
+    let schemaDir = "";
+
+    const runner = async (opts: SubprocessOptions): Promise<SubprocessResult> => {
+      calls.push(opts);
+      const schemaIdx = opts.args.indexOf("--json-schema");
+      expect(schemaIdx).toBeGreaterThan(-1);
+      const schemaFile = opts.args[schemaIdx + 1]!;
+      schemaDir = path.dirname(schemaFile);
+      expect((await stat(schemaFile)).isFile()).toBe(true);
+
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          conversation_id: "conv-1",
+          status: "SUCCESS",
+          response: "",
+          structured_output: {
+            steps: ["Edit handler"],
+            allowedFiles: [".\\src\\handler.ts"],
+            acceptanceCriteria: ["Tests pass"],
+          },
+        }),
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 20,
+      };
+    };
+
+    const adapter = new AgyCliAdapter(
+      {
+        bin: "C:\\custom\\agy.EXE",
+        model: "gemini-4-neon",
+        effort: "high",
+        extraArgs: ["--sandbox"],
+        timeoutMs: 30_000,
+      },
+      runner
+    );
+
+    const plan = await adapter.plan({
+      task: "Fix auth validation",
+      repoPath: "C:\\fake\\repo",
+      repoContext: "src/handler.ts",
+    });
+
+    expect(plan).toEqual({
+      steps: ["Edit handler"],
+      allowedFiles: ["src/handler.ts"],
+      acceptanceCriteria: ["Tests pass"],
+    });
+
+    expect(calls).toHaveLength(1);
+    const call = calls[0]!;
+    expect(call.command).toBe("C:\\custom\\agy.EXE");
+    expect(call.cwd).toBe("C:\\fake\\repo");
+    expect(call.args).toEqual(
+      expect.arrayContaining([
+        "--print",
+        "--output-format",
+        "json",
+        "--json-schema",
+        "--disable-slash-commands",
+        "--mode",
+        "plan",
+        "--model",
+        "gemini-4-neon",
+        "--effort",
+        "high",
+        "--sandbox",
+      ])
+    );
+    expect(call.stdin).toContain("Fix auth validation");
+    expect(call.stdin).toMatch(/glob|\*|\?/i);
+
+    // Temp run dir must be cleaned up in finally
+    await expect(stat(schemaDir)).rejects.toThrow();
+  });
+
+  it("falls back to envelope.response JSON when structured_output is absent and throws on non-SUCCESS envelope", async () => {
+    const adapterOk = new AgyCliAdapter(
+      { bin: "agy", timeoutMs: 10_000 },
+      async () => ({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          status: "SUCCESS",
+          response:
+            '```json\n{"decision":"APPROVE","issues":[],"instructions":"Ship it"}\n```',
+        }),
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 10,
+      })
+    );
+
+    const review = await adapterOk.review({
+      task: "Fix auth",
+      repoPath: "C:\\fake\\repo",
+      plan: {
+        steps: ["s"],
+        allowedFiles: ["src/a.ts"],
+        acceptanceCriteria: ["c"],
+      },
+      diff: "+ok",
+      verifyResult: {
+        passed: true,
+        exitCode: 0,
+        summary: "ok",
+        rawErrorTail: "",
+        outOfScopeFiles: [],
+      },
+      codexResult: null,
+      iteration: 1,
+      maxIterations: 3,
+    });
+    expect(review.decision).toBe("APPROVE");
+
+    let failedDir = "";
+    const adapterErr = new AgyCliAdapter(
+      { bin: "agy", timeoutMs: 10_000 },
+      async (opts) => {
+        failedDir = path.dirname(opts.args[opts.args.indexOf("--json-schema") + 1]!);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ status: "ERROR", response: "Auth expired" }),
+          stderr: "token expired",
+          timedOut: false,
+          aborted: false,
+          durationMs: 10,
+        };
+      }
+    );
+
+    await expect(
+      adapterErr.plan({
+        task: "t",
+        repoPath: "C:\\fake\\repo",
+        repoContext: "",
+      })
+    ).rejects.toThrow(SubprocessExecutionError);
+    await expect(stat(failedDir)).rejects.toThrow();
+  });
+});
+
+describe("CodexCliAdapter", () => {
+  it("runs with workspace-write + --approve-for-me on attempt 0, reads -o file, and forces -s read-only without --approve-for-me on schema retry", async () => {
+    const calls: SubprocessOptions[] = [];
+    const seenTempDirs: string[] = [];
+
+    const runner = async (opts: SubprocessOptions): Promise<SubprocessResult> => {
+      calls.push(opts);
+      const outIdx = opts.args.indexOf("-o");
+      expect(outIdx).toBeGreaterThan(-1);
+      const outFile = opts.args[outIdx + 1]!;
+      seenTempDirs.push(path.dirname(outFile));
+
+      if (calls.length === 1) {
+        // Attempt 0: exit 0 with malformed JSON to trigger schema retry
+        await writeFile(outFile, "not valid json", "utf8");
+      } else {
+        // Attempt 1 (retry): valid JSON
+        await writeFile(
+          outFile,
+          JSON.stringify({
+            status: "COMPLETED",
+            summary: "Applied fix in src/a.ts",
+            modifiedFiles: ["src/a.ts"],
+          }),
+          "utf8"
+        );
+      }
+
+      return {
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 25,
+      };
+    };
+
+    const adapter = new CodexCliAdapter(
+      {
+        bin: "C:\\custom\\codex.exe",
+        sandbox: "workspace-write",
+        approveForMe: true,
+        model: "gpt-5-codex",
+        effort: "high",
+        timeoutMs: 30_000,
+      },
+      runner
+    );
+
+    const result = await adapter.execute({
+      task: "Fix bug",
+      repoPath: "C:\\fake\\repo",
+      plan: {
+        steps: ["Fix bug"],
+        allowedFiles: ["src/a.ts"],
+        acceptanceCriteria: ["Test passes"],
+      },
+      iteration: 1,
+    });
+
+    expect(result).toEqual({
+      status: "COMPLETED",
+      summary: "Applied fix in src/a.ts",
+      modifiedFiles: ["src/a.ts"],
+    });
+
+    expect(calls).toHaveLength(2);
+
+    // Attempt 0 checks
+    const attempt0 = calls[0]!;
+    expect(attempt0.args[0]).toBe("exec");
+    expect(attempt0.args[attempt0.args.length - 1]).toBe("-");
+    expect(attempt0.args[attempt0.args.indexOf("-s") + 1]).toBe("workspace-write");
+    expect(attempt0.args).toContain("--approve-for-me");
+    expect(attempt0.args).toContain("--ephemeral");
+    expect(attempt0.args).toContain("--color");
+    expect(attempt0.args).toContain("--json");
+    expect(attempt0.args).toContain("--effort");
+    expect(attempt0.args[attempt0.args.indexOf("--effort") + 1]).toBe("high");
+
+    // Attempt 1 (schema retry) MUST lock sandbox to read-only and omit --approve-for-me
+    const attempt1 = calls[1]!;
+    expect(attempt1.args[attempt1.args.indexOf("-s") + 1]).toBe("read-only");
+    expect(attempt1.args).not.toContain("--approve-for-me");
+    expect(attempt1.stdin).toMatch(/do not modify|do not rewrite/i);
+
+    for (const dir of seenTempDirs) {
+      await expect(stat(dir)).rejects.toThrow();
+    }
+  });
+
+  it("falls back to JSONL stdout if -o file is empty and does NOT retry on timeout/non-zero exit", async () => {
+    const adapterFallback = new CodexCliAdapter(
+      { bin: "codex", sandbox: "workspace-write", approveForMe: false, timeoutMs: 10_000 },
+      async () => ({
+        exitCode: 0,
+        stdout: [
+          JSON.stringify({ type: "thread.started", thread_id: "t1" }),
+          JSON.stringify({
+            type: "item.completed",
+            item: {
+              type: "agent_message",
+              text: JSON.stringify({
+                status: "PARTIAL",
+                summary: "Partial edit",
+                modifiedFiles: ["src/a.ts"],
+              }),
+            },
+          }),
+        ].join("\n"),
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 10,
+      })
+    );
+
+    const partial = await adapterFallback.execute({
+      task: "t",
+      repoPath: "C:\\fake\\repo",
+      plan: { steps: ["s"], allowedFiles: ["src/a.ts"], acceptanceCriteria: ["c"] },
+      iteration: 1,
+    });
+    expect(partial.status).toBe("PARTIAL");
+
+    let failCalls = 0;
+    let failTempDir = "";
+    const adapterTimeout = new CodexCliAdapter(
+      { bin: "codex", sandbox: "workspace-write", approveForMe: false, timeoutMs: 10_000 },
+      async (opts) => {
+        failCalls++;
+        failTempDir = path.dirname(opts.args[opts.args.indexOf("-o") + 1]!);
+        return {
+          exitCode: null,
+          stdout: "",
+          stderr: "killed",
+          timedOut: true,
+          aborted: false,
+          durationMs: 10_000,
+        };
+      }
+    );
+
+    await expect(
+      adapterTimeout.execute({
+        task: "t",
+        repoPath: "C:\\fake\\repo",
+        plan: { steps: ["s"], allowedFiles: ["src/a.ts"], acceptanceCriteria: ["c"] },
+        iteration: 1,
+      })
+    ).rejects.toThrow(SubprocessExecutionError);
+    expect(failCalls).toBe(1);
+    await expect(stat(failTempDir)).rejects.toThrow();
+  });
+});
+
+describe("createAdapters factory", () => {
+  it("throws UnsupportedAdapterModeError for reserved v2 API mode", () => {
+    expect(() => createAdapters(loadEnvConfig({ AGY_MODE: "api" }))).toThrow(
+      UnsupportedAdapterModeError
+    );
+    expect(() => createAdapters(loadEnvConfig({ CODEX_MODE: "api" }))).toThrow(
+      UnsupportedAdapterModeError
+    );
+  });
+
+  it("creates mock adapters in dryRun mode", () => {
+    const bundle = createAdapters(loadEnvConfig({}), {
+      dryRun: true,
+      scenario: "approve",
+    });
+    expect(bundle.agy.name).toBe("MockAgyAdapter");
+    expect(bundle.codex.name).toBe("MockCodexAdapter");
+  });
+});
