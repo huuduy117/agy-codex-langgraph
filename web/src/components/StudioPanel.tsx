@@ -74,7 +74,7 @@ const NODE_META: Record<
   },
   agy_planner_model: {
     title: "AGY Adapter (Planner)",
-    role: "Invokes agy.EXE --print --output-format json --json-schema --mode plan (or MockAgyAdapter).",
+    role: "Invokes agy.EXE --input-format stream-json --output-format stream-json --json-schema (or MockAgyAdapter).",
     schema: "SchemaEnforcer (max 2 retries)",
   },
   human_plan_gate: {
@@ -104,7 +104,7 @@ const NODE_META: Record<
   },
   agy_reviewer_model: {
     title: "AGY Adapter (Reviewer)",
-    role: "Invokes agy.EXE --print --output-format json --json-schema (or MockAgyAdapter).",
+    role: "Invokes agy.EXE --input-format stream-json --output-format stream-json --json-schema (or MockAgyAdapter).",
     schema: "SchemaEnforcer (max 2 retries)",
   },
   human_escalation: {

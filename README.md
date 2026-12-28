@@ -36,7 +36,7 @@ src/
 │   ├── subprocess.ts              # SubprocessRunner an toàn Windows (shell:false, stdin EOF, npm .cmd shim resolver, taskkill /T /F)
 │   ├── tempFiles.ts               # Tạo thư mục tạm theo run-id trong os.tmpdir() & dọn trong finally
 │   ├── schemaEnforcer.ts          # toStrictJsonSchema ({ io: "input" }), extractJsonCandidate, runWithSchemaRetry (max 2 retries)
-│   ├── agyCliAdapter.ts           # Wrapper cho agy.EXE (--print --output-format json --json-schema ...)
+│   ├── agyCliAdapter.ts           # Wrapper cho agy.EXE (--input-format stream-json --output-format stream-json --json-schema ...)
 │   ├── codexCliAdapter.ts         # Wrapper cho codex.exe (exec -s workspace-write ...; ép -s read-only khi retry schema)
 │   ├── mockAdapters.ts            # MockAgyAdapter, MockCodexAdapter, MockVerifier cho --dry-run & tests
 │   └── factory.ts                 # Khởi tạo adapter theo AGY_MODE / CODEX_MODE (cli | mock | api reserved v2)

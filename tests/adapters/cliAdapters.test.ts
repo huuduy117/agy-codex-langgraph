@@ -14,7 +14,7 @@ import { UnsupportedAdapterModeError } from "../../src/adapters/types.js";
 import { loadEnvConfig } from "../../src/config/env.js";
 
 describe("AgyCliAdapter", () => {
-  it("passes cwd: repoPath, exact AGY CLI flags, forbids globs in planner prompt, parses structured_output, and cleans up temp dir", async () => {
+  it("passes cwd: repoPath, verified stream-json AGY CLI flags (no --print/--mode plan collision), encodes NDJSON user prompt on stdin, parses result.structured_output, and cleans up temp dir", async () => {
     const calls: SubprocessOptions[] = [];
     let schemaDir = "";
 
@@ -26,18 +26,30 @@ describe("AgyCliAdapter", () => {
       schemaDir = path.dirname(schemaFile);
       expect((await stat(schemaFile)).isFile()).toBe(true);
 
-      return {
-        exitCode: 0,
-        stdout: JSON.stringify({
-          conversation_id: "conv-1",
-          status: "SUCCESS",
-          response: "",
-          structured_output: {
-            steps: ["Edit handler"],
-            allowedFiles: [".\\src\\handler.ts"],
-            acceptanceCriteria: ["Tests pass"],
+      const ndjsonStdout = [
+        JSON.stringify({ event: "init", conversation_id: "conv-1" }),
+        JSON.stringify({
+          event: "step_update",
+          step_update: { step_index: 0, state: "DONE", step_type: "user_input" },
+        }),
+        JSON.stringify({
+          event: "result",
+          result: {
+            conversation_id: "conv-1",
+            status: "SUCCESS",
+            response: "",
+            structured_output: {
+              steps: ["Edit handler"],
+              allowedFiles: [".\\src\\handler.ts"],
+              acceptanceCriteria: ["Tests pass"],
+            },
           },
         }),
+      ].join("\n");
+
+      return {
+        exitCode: 0,
+        stdout: ndjsonStdout,
         stderr: "",
         timedOut: false,
         aborted: false,
@@ -74,13 +86,12 @@ describe("AgyCliAdapter", () => {
     expect(call.cwd).toBe("C:\\fake\\repo");
     expect(call.args).toEqual(
       expect.arrayContaining([
-        "--print",
+        "--input-format",
+        "stream-json",
         "--output-format",
-        "json",
+        "stream-json",
         "--json-schema",
         "--disable-slash-commands",
-        "--mode",
-        "plan",
         "--model",
         "gemini-4-neon",
         "--effort",
@@ -88,14 +99,23 @@ describe("AgyCliAdapter", () => {
         "--sandbox",
       ])
     );
-    expect(call.stdin).toContain("Fix auth validation");
-    expect(call.stdin).toMatch(/glob|\*|\?/i);
+    expect(call.args).not.toContain("--print");
+    expect(call.args).not.toContain("--mode");
+
+    const parsedStdin = JSON.parse(call.stdin!.trim()) as {
+      event: string;
+      message: { content: string };
+    };
+    expect(parsedStdin.event).toBe("user");
+    expect(parsedStdin.message.content).toContain("Fix auth validation");
+    expect(parsedStdin.message.content).toMatch(/glob|\*|\?/i);
+    expect(parsedStdin.message.content).toMatch(/do not execute shell commands/i);
 
     // Temp run dir must be cleaned up in finally
     await expect(stat(schemaDir)).rejects.toThrow();
   });
 
-  it("falls back to envelope.response JSON when structured_output is absent and throws on non-SUCCESS envelope", async () => {
+  it("falls back to envelope.response JSON when structured_output is absent and throws on non-SUCCESS result envelope", async () => {
     const adapterOk = new AgyCliAdapter(
       { bin: "agy", timeoutMs: 10_000 },
       async () => ({
@@ -141,7 +161,14 @@ describe("AgyCliAdapter", () => {
         failedDir = path.dirname(opts.args[opts.args.indexOf("--json-schema") + 1]!);
         return {
           exitCode: 0,
-          stdout: JSON.stringify({ status: "ERROR", response: "Auth expired" }),
+          stdout: JSON.stringify({
+            event: "result",
+            result: {
+              status: "ERROR",
+              response: "",
+              error: "Auth expired",
+            },
+          }),
           stderr: "token expired",
           timedOut: false,
           aborted: false,
@@ -156,7 +183,7 @@ describe("AgyCliAdapter", () => {
         repoPath: "C:\\fake\\repo",
         repoContext: "",
       })
-    ).rejects.toThrow(SubprocessExecutionError);
+    ).rejects.toThrow(/Auth expired/);
     await expect(stat(failedDir)).rejects.toThrow();
   });
 });

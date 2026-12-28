@@ -31,8 +31,12 @@ export interface AgyCliAdapterOptions {
   maxRetries?: number;
 }
 
-const STDIN_POINTER_PROMPT =
-  "Read and follow all instructions provided on stdin. Output strictly valid JSON matching the schema.";
+function encodeStreamJsonUserMessage(prompt: string): string {
+  return `${JSON.stringify({
+    event: "user",
+    message: { content: prompt },
+  })}\n`;
+}
 
 function buildPlanPrompt(input: PlanRequest, retryFeedback?: string): string {
   const sections = [
@@ -40,11 +44,12 @@ function buildPlanPrompt(input: PlanRequest, retryFeedback?: string): string {
     "Analyze the task and repository context below, then produce a concrete implementation plan as a single JSON object matching the schema.",
     "",
     "STRICT RULES:",
-    "1. `steps`: concrete, ordered implementation steps.",
-    "2. `allowedFiles`: list of exact, concrete relative file paths inside the repository (e.g. `src/auth/validate.ts`).",
+    "1. Do NOT execute shell commands and do NOT create, edit, or delete any files (you are running in read-only headless mode where shell commands are denied). You may use read-only file inspection tools (view_file, list_dir, find_by_name, grep_search) to inspect the workspace if needed.",
+    "2. `steps`: concrete, ordered implementation steps.",
+    "3. `allowedFiles`: list of exact, concrete relative file paths from the Git repository root (e.g. `src/auth/validate.ts` or `apps/mobile/src/ota/updater.ts`).",
     "   - NEVER use glob wildcards (`*` or `?`).",
     "   - NEVER use absolute paths or parent traversal (`..`).",
-    "3. `acceptanceCriteria`: objective, testable acceptance criteria.",
+    "4. `acceptanceCriteria`: objective, testable acceptance criteria.",
     "",
     "=== TASK ===",
     input.task,
@@ -67,6 +72,7 @@ function buildReviewPrompt(
   const sections = [
     "You are AGY Reviewer, a strict senior code reviewer.",
     "Inspect the git diff, deterministic verification results, and Codex execution summary against the acceptance criteria.",
+    "Do NOT execute shell commands and do NOT modify any files (headless read-only review mode).",
     "Return ONLY a single JSON object matching the schema (`decision`, `issues`, `instructions`).",
     "",
     "DECISION RULES:",
@@ -104,6 +110,73 @@ function buildReviewPrompt(
   return sections.join("\n");
 }
 
+function extractFromEnvelope(
+  envelope: Record<string, unknown>,
+  stderr: string,
+  bin: string
+): unknown {
+  if (
+    typeof envelope.status === "string" &&
+    envelope.status.toUpperCase() !== "SUCCESS"
+  ) {
+    const errField =
+      typeof envelope.error === "string" && envelope.error.trim()
+        ? envelope.error.trim()
+        : "";
+    const respField =
+      typeof envelope.response === "string" && envelope.response.trim()
+        ? envelope.response.trim()
+        : "";
+    const detail = errField || respField || stderr.trim() || `status=${envelope.status}`;
+    throw new SubprocessExecutionError(
+      `AGY CLI returned non-SUCCESS status "${envelope.status}": ${detail}`,
+      {
+        command: bin,
+        exitCode: 0,
+        timedOut: false,
+        aborted: false,
+        stderr,
+      }
+    );
+  }
+
+  if (
+    envelope.structured_output !== undefined &&
+    envelope.structured_output !== null
+  ) {
+    return envelope.structured_output;
+  }
+
+  if (typeof envelope.response === "string" && envelope.response.trim().length > 0) {
+    return envelope.response;
+  }
+
+  if (
+    Array.isArray(envelope.denied_actions) &&
+    envelope.denied_actions.length > 0
+  ) {
+    const names = envelope.denied_actions
+      .map((a) =>
+        a && typeof a === "object" && "display_name" in a
+          ? String((a as { display_name?: unknown }).display_name)
+          : JSON.stringify(a)
+      )
+      .join(", ");
+    throw new SubprocessExecutionError(
+      `AGY CLI produced no output because headless mode denied tool action(s): ${names}`,
+      {
+        command: bin,
+        exitCode: 0,
+        timedOut: false,
+        aborted: false,
+        stderr,
+      }
+    );
+  }
+
+  return typeof envelope.response === "string" ? envelope.response : "";
+}
+
 function unwrapAgyStdout(
   stdout: string,
   stderr: string,
@@ -114,6 +187,38 @@ function unwrapAgyStdout(
     return "";
   }
 
+  // 1. Parse NDJSON stream-json output (`--output-format stream-json`), scanning backwards for the terminal `result` event
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const parsed = JSON.parse(lines[i]!) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        if (
+          record.event === "result" &&
+          record.result &&
+          typeof record.result === "object" &&
+          !Array.isArray(record.result)
+        ) {
+          return extractFromEnvelope(
+            record.result as Record<string, unknown>,
+            stderr,
+            bin
+          );
+        }
+      }
+    } catch (err) {
+      if (err instanceof SubprocessExecutionError) {
+        throw err;
+      }
+    }
+  }
+
+  // 2. Fallback: single JSON envelope (`--output-format json` or custom wrapper script)
   try {
     const parsed = JSON.parse(trimmed) as unknown;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -124,35 +229,7 @@ function unwrapAgyStdout(
         "conversation_id" in envelope;
 
       if (looksLikeEnvelope) {
-        if (
-          typeof envelope.status === "string" &&
-          envelope.status.toUpperCase() !== "SUCCESS"
-        ) {
-          const detail =
-            typeof envelope.response === "string" && envelope.response.trim()
-              ? envelope.response.trim()
-              : stderr.trim() || `status=${envelope.status}`;
-          throw new SubprocessExecutionError(
-            `AGY CLI returned non-SUCCESS status "${envelope.status}": ${detail}`,
-            {
-              command: bin,
-              exitCode: 0,
-              timedOut: false,
-              aborted: false,
-              stderr,
-            }
-          );
-        }
-
-        if (
-          envelope.structured_output !== undefined &&
-          envelope.structured_output !== null
-        ) {
-          return envelope.structured_output;
-        }
-        if (typeof envelope.response === "string") {
-          return envelope.response;
-        }
+        return extractFromEnvelope(envelope, stderr, bin);
       }
     }
   } catch (err) {
@@ -175,14 +252,13 @@ export class AgyCliAdapter implements AgyAdapter {
 
   private buildArgs(schemaPath: string): string[] {
     const args = [
-      "--print",
+      "--input-format",
+      "stream-json",
       "--output-format",
-      "json",
+      "stream-json",
       "--json-schema",
       schemaPath,
       "--disable-slash-commands",
-      "--mode",
-      "plan",
     ];
 
     if (this.options.model) {
@@ -195,7 +271,6 @@ export class AgyCliAdapter implements AgyAdapter {
       args.push(...this.options.extraArgs);
     }
 
-    args.push(STDIN_POINTER_PROMPT);
     return args;
   }
 
@@ -218,7 +293,9 @@ export class AgyCliAdapter implements AgyAdapter {
             command: this.options.bin,
             args: this.buildArgs(schemaPath),
             cwd: input.repoPath,
-            stdin: buildPlanPrompt(input, retryFeedback),
+            stdin: encodeStreamJsonUserMessage(
+              buildPlanPrompt(input, retryFeedback)
+            ),
             timeoutMs: this.options.timeoutMs,
             signal,
           });
@@ -260,7 +337,9 @@ export class AgyCliAdapter implements AgyAdapter {
             command: this.options.bin,
             args: this.buildArgs(schemaPath),
             cwd: input.repoPath,
-            stdin: buildReviewPrompt(input, retryFeedback),
+            stdin: encodeStreamJsonUserMessage(
+              buildReviewPrompt(input, retryFeedback)
+            ),
             timeoutMs: this.options.timeoutMs,
             signal,
           });
