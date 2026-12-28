@@ -85,6 +85,38 @@ export function countCustomAgentOverrides(configs: AgentConfigsDraft): number {
   return count;
 }
 
+const AGY_EMBEDDED_EFFORT_RE = /^(.+)-(none|low|medium|high|xhigh|max)$/i;
+
+export function parseAgyModelTier(
+  modelId: string
+): { family: string; tier: EffortLevel } | null {
+  const match = AGY_EMBEDDED_EFFORT_RE.exec(modelId.trim());
+  if (!match) return null;
+  return {
+    family: match[1]!,
+    tier: match[2]!.toLowerCase() as EffortLevel,
+  };
+}
+
+export function isAgyOrchestratorModel(modelId: string): boolean {
+  return /^gemini-pro-orchestrator/i.test(modelId.trim());
+}
+
+export function sanitizeAgySetting(
+  setting: AgentSettingDraft
+): AgentSettingDraft {
+  const model = setting.model.trim();
+  if (!model) return setting;
+  if (isAgyOrchestratorModel(model)) {
+    return { model, effort: "" };
+  }
+  const parsed = parseAgyModelTier(model);
+  if (parsed && setting.effort && setting.effort !== parsed.tier) {
+    return { model, effort: parsed.tier };
+  }
+  return setting;
+}
+
 export function compactModelLabel(
   model: string | null | undefined,
   fallback: string
@@ -117,9 +149,28 @@ export function SingleAgentConfigEditor({
   const section =
     meta.provider === "agy" ? catalog?.agy ?? null : catalog?.codex ?? null;
   const models = section?.models ?? [];
-  const efforts = section?.efforts ?? DEFAULT_EFFORT_OPTIONS;
+  const allEfforts = section?.efforts ?? DEFAULT_EFFORT_OPTIONS;
   const isKnownModel =
     value.model === "" || models.some((m) => m.id === value.model);
+
+  const isAgy = meta.provider === "agy";
+  const isOrchestrator = isAgy && isAgyOrchestratorModel(value.model);
+  const agyTier = isAgy ? parseAgyModelTier(value.model) : null;
+
+  const siblingByEffort = new Map<EffortLevel, string>();
+  if (isAgy && agyTier) {
+    for (const m of models) {
+      const parsed = parseAgyModelTier(m.id);
+      if (parsed && parsed.family.toLowerCase() === agyTier.family.toLowerCase()) {
+        siblingByEffort.set(parsed.tier, m.id);
+      }
+    }
+  }
+
+  const efforts: EffortLevel[] =
+    isAgy && siblingByEffort.size > 0
+      ? allEfforts.filter((level) => siblingByEffort.has(level))
+      : allEfforts;
 
   const [customMode, setCustomMode] = useState(!isKnownModel);
 
@@ -131,13 +182,23 @@ export function SingleAgentConfigEditor({
     }
   }, [value.model, models]);
 
+  const effectiveEffortValue: EffortLevel | "" = isOrchestrator
+    ? ""
+    : isAgy && agyTier && value.effort && value.effort !== agyTier.tier
+      ? agyTier.tier
+      : value.effort;
+
   const defaultModelHint = section?.defaultModel
     ? `Default (${section.defaultModel})`
     : "CLI / .env default";
 
-  const defaultEffortHint = section?.defaultEffort
-    ? `Default (${section.defaultEffort})`
-    : "Default";
+  const defaultEffortHint = isOrchestrator
+    ? "Not supported"
+    : agyTier
+      ? `Model tier (${agyTier.tier})`
+      : section?.defaultEffort
+        ? `Default (${section.defaultEffort})`
+        : "Default";
 
   const hasOverride = Boolean(value.model.trim() || value.effort);
 
@@ -215,7 +276,20 @@ export function SingleAgentConfigEditor({
                 setCustomMode(true);
               } else {
                 setCustomMode(false);
-                onChange({ model: next });
+                if (isAgy) {
+                  if (isAgyOrchestratorModel(next)) {
+                    onChange({ model: next, effort: "" });
+                  } else {
+                    const parsed = parseAgyModelTier(next);
+                    if (parsed) {
+                      onChange({ model: next, effort: parsed.tier });
+                    } else {
+                      onChange({ model: next });
+                    }
+                  }
+                } else {
+                  onChange({ model: next });
+                }
               }
             }}
           >
@@ -237,10 +311,19 @@ export function SingleAgentConfigEditor({
             id={`effort-select-${agentKey}`}
             aria-label={`${meta.title} effort`}
             className="field-select"
-            value={value.effort}
-            onChange={(e) =>
-              onChange({ effort: e.target.value as EffortLevel | "" })
-            }
+            disabled={isOrchestrator}
+            value={effectiveEffortValue}
+            onChange={(e) => {
+              const nextEffort = e.target.value as EffortLevel | "";
+              if (isAgy && nextEffort && siblingByEffort.has(nextEffort)) {
+                onChange({
+                  model: siblingByEffort.get(nextEffort)!,
+                  effort: nextEffort,
+                });
+              } else {
+                onChange({ effort: nextEffort });
+              }
+            }}
           >
             <option value="">{defaultEffortHint}</option>
             {efforts.map((level) => (

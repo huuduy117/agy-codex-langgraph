@@ -27,6 +27,7 @@ import {
 import {
   AgentConfigModal,
   EMPTY_AGENT_CONFIGS,
+  sanitizeAgySetting,
 } from "./components/AgentConfigControls";
 import { LogsDrawer } from "./components/LogsDrawer";
 import { ChecksView, RunsView } from "./components/RunsAndChecksViews";
@@ -75,18 +76,18 @@ function loadStoredAgentConfigs(): AgentConfigsDraft {
     if (!raw) return EMPTY_AGENT_CONFIGS;
     const parsed = JSON.parse(raw) as Partial<AgentConfigsDraft>;
     return {
-      agyPlanner: {
+      agyPlanner: sanitizeAgySetting({
         model: parsed.agyPlanner?.model ?? "",
         effort: parsed.agyPlanner?.effort ?? "",
-      },
+      }),
       codexWorker: {
         model: parsed.codexWorker?.model ?? "",
         effort: parsed.codexWorker?.effort ?? "",
       },
-      agyReviewer: {
+      agyReviewer: sanitizeAgySetting({
         model: parsed.agyReviewer?.model ?? "",
         effort: parsed.agyReviewer?.effort ?? "",
-      },
+      }),
     };
   } catch {
     return EMPTY_AGENT_CONFIGS;

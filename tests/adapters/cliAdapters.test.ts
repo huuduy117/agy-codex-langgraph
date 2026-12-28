@@ -186,6 +186,69 @@ describe("AgyCliAdapter", () => {
     ).rejects.toThrow(/Auth expired/);
     await expect(stat(failedDir)).rejects.toThrow();
   });
+
+  it("omits conflicting --effort for effort-suffixed models and orchestrator models while preserving compatible --effort", async () => {
+    const capturedArgs: string[][] = [];
+    const runner = async (opts: SubprocessOptions): Promise<SubprocessResult> => {
+      capturedArgs.push(opts.args);
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          event: "result",
+          result: {
+            status: "SUCCESS",
+            structured_output: {
+              steps: ["Step 1"],
+              allowedFiles: ["src/a.ts"],
+              acceptanceCriteria: ["Passes"],
+            },
+          },
+        }),
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 5,
+      };
+    };
+
+    const req = { task: "t", repoPath: "C:\\fake\\repo", repoContext: "" };
+
+    // 1. Conflicting suffix: gemini-helium-xhigh + effort=medium -> omit --effort
+    await new AgyCliAdapter(
+      { bin: "agy", model: "gemini-helium-xhigh", effort: "medium", timeoutMs: 10_000 },
+      runner
+    ).plan(req);
+    expect(capturedArgs[0]).toEqual(expect.arrayContaining(["--model", "gemini-helium-xhigh"]));
+    expect(capturedArgs[0]).not.toContain("--effort");
+
+    // 2. Orchestrator model: --effort unsupported -> omit --effort
+    await new AgyCliAdapter(
+      { bin: "agy", model: "gemini-pro-orchestrator-neon", effort: "high", timeoutMs: 10_000 },
+      runner
+    ).plan(req);
+    expect(capturedArgs[1]).toEqual(
+      expect.arrayContaining(["--model", "gemini-pro-orchestrator-neon"])
+    );
+    expect(capturedArgs[1]).not.toContain("--effort");
+
+    // 3. Matching suffix: gemini-helium-xhigh + effort=xhigh -> allowed
+    await new AgyCliAdapter(
+      { bin: "agy", model: "gemini-helium-xhigh", effort: "xhigh", timeoutMs: 10_000 },
+      runner
+    ).plan(req);
+    expect(capturedArgs[2]).toEqual(
+      expect.arrayContaining(["--model", "gemini-helium-xhigh", "--effort", "xhigh"])
+    );
+
+    // 4. Base family model without suffix: gemini-helium + effort=medium -> allowed
+    await new AgyCliAdapter(
+      { bin: "agy", model: "gemini-helium", effort: "medium", timeoutMs: 10_000 },
+      runner
+    ).plan(req);
+    expect(capturedArgs[3]).toEqual(
+      expect.arrayContaining(["--model", "gemini-helium", "--effort", "medium"])
+    );
+  });
 });
 
 describe("CodexCliAdapter", () => {
@@ -489,7 +552,7 @@ describe("createAdapters factory", () => {
       agentConfigs: {
         agyPlanner: { model: "gemini-4-neon-xhigh", effort: "xhigh" },
         codexWorker: { model: "gpt-6.3-astra", effort: "high" },
-        agyReviewer: { model: "claude-opus-5-5-high", effort: "medium" },
+        agyReviewer: { model: "claude-opus-5-5-medium", effort: "medium" },
       },
     });
 
@@ -532,7 +595,7 @@ describe("createAdapters factory", () => {
       expect.arrayContaining(["--model", "gpt-6.3-astra", "--effort", "high"])
     );
     expect(seenArgs[2]!.args).toEqual(
-      expect.arrayContaining(["--model", "claude-opus-5-5-high", "--effort", "medium"])
+      expect.arrayContaining(["--model", "claude-opus-5-5-medium", "--effort", "medium"])
     );
   });
 });

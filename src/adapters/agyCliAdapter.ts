@@ -242,6 +242,40 @@ function unwrapAgyStdout(
   return stdout;
 }
 
+const AGY_EMBEDDED_EFFORT_RE = /-(none|low|medium|high|xhigh|max)$/i;
+
+export function resolveCompatibleAgyEffort(
+  model?: string,
+  effort?: string
+): string | undefined {
+  const cleanEffort = effort?.trim();
+  if (!cleanEffort) {
+    return undefined;
+  }
+
+  const cleanModel = model?.trim();
+  if (!cleanModel) {
+    return cleanEffort;
+  }
+
+  // Orchestrator models in agy CLI reject --effort outright
+  if (/^gemini-pro-orchestrator/i.test(cleanModel)) {
+    return undefined;
+  }
+
+  // Effort-suffixed models (e.g. gemini-helium-xhigh, claude-opus-5-5-high)
+  // reject any conflicting --effort flag
+  const match = AGY_EMBEDDED_EFFORT_RE.exec(cleanModel);
+  if (match) {
+    const embeddedEffort = match[1]!.toLowerCase();
+    return cleanEffort.toLowerCase() === embeddedEffort
+      ? cleanEffort
+      : undefined;
+  }
+
+  return cleanEffort;
+}
+
 export class AgyCliAdapter implements AgyAdapter {
   readonly name = "AgyCliAdapter";
 
@@ -264,8 +298,12 @@ export class AgyCliAdapter implements AgyAdapter {
     if (this.options.model) {
       args.push("--model", this.options.model);
     }
-    if (this.options.effort) {
-      args.push("--effort", this.options.effort);
+    const effectiveEffort = resolveCompatibleAgyEffort(
+      this.options.model,
+      this.options.effort
+    );
+    if (effectiveEffort) {
+      args.push("--effort", effectiveEffort);
     }
     if (this.options.extraArgs && this.options.extraArgs.length > 0) {
       args.push(...this.options.extraArgs);
