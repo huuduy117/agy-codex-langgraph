@@ -68,8 +68,20 @@ export interface Verifier {
   verify(input: VerifyRequest, signal?: AbortSignal): Promise<VerifyOutcome>;
 }
 
+export interface AgentOverrideConfig {
+  model?: string;
+  effort?: string;
+}
+
+export interface PerAgentOverrides {
+  agyPlanner?: AgentOverrideConfig;
+  codexWorker?: AgentOverrideConfig;
+  agyReviewer?: AgentOverrideConfig;
+}
+
 export interface AdapterBundle {
   agy: AgyAdapter;
+  agyReviewer?: AgyAdapter;
   codex: CodexAdapter;
   verifier: Verifier;
 }

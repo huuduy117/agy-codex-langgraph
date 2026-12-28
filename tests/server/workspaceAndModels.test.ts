@@ -1,0 +1,219 @@
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { runSubprocess, type SubprocessOptions, type SubprocessResult } from "../../src/adapters/subprocess.js";
+import { loadEnvConfig } from "../../src/config/env.js";
+import {
+  createModelCatalogService,
+  parseAgyModelsOutput,
+  parseCodexConfigToml,
+} from "../../src/server/modelCatalog.js";
+import {
+  FsPathError,
+  inspectWorkspace,
+  listDirectoryEntries,
+} from "../../src/server/workspaceService.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe("workspaceService", () => {
+  it("lists subdirectories, marks Git repos, and omits .git directory itself", async () => {
+    const root = await makeTempDir("agy-ws-list-");
+    const repoDir = path.join(root, "alpha-repo");
+    const plainDir = path.join(root, "beta-folder");
+    await mkdir(path.join(repoDir, ".git"), { recursive: true });
+    await mkdir(plainDir, { recursive: true });
+    await writeFile(path.join(root, "readme.txt"), "hello", "utf8");
+
+    const result = await listDirectoryEntries(root);
+    expect(result.currentPath).toBe(path.resolve(root));
+    expect(result.entries.map((e) => ({ name: e.name, isGitRepo: e.isGitRepo }))).toEqual([
+      { name: "alpha-repo", isGitRepo: true },
+      { name: "beta-folder", isGitRepo: false },
+    ]);
+  });
+
+  it("rejects nonexistent path and file path with FsPathError", async () => {
+    const root = await makeTempDir("agy-ws-err-");
+    const filePath = path.join(root, "single.txt");
+    await writeFile(filePath, "data", "utf8");
+
+    await expect(listDirectoryEntries(path.join(root, "missing"))).rejects.toThrow(FsPathError);
+    await expect(listDirectoryEntries(filePath)).rejects.toThrow(FsPathError);
+  });
+
+  it("inspects a real Git repo with dirty files and suggests verifyCommands from package.json", async () => {
+    const repo = await makeTempDir("agy-ws-git-");
+    await runSubprocess({ command: "git", args: ["init", "-b", "main"], cwd: repo, timeoutMs: 10_000 });
+    await runSubprocess({ command: "git", args: ["config", "user.email", "test@example.com"], cwd: repo, timeoutMs: 10_000 });
+    await runSubprocess({ command: "git", args: ["config", "user.name", "Test User"], cwd: repo, timeoutMs: 10_000 });
+
+    await writeFile(
+      path.join(repo, "package.json"),
+      JSON.stringify({
+        name: "demo-app",
+        scripts: {
+          typecheck: "tsc --noEmit",
+          lint: "eslint .",
+          test: "vitest run",
+        },
+      }),
+      "utf8"
+    );
+    await runSubprocess({ command: "git", args: ["add", "."], cwd: repo, timeoutMs: 10_000 });
+    await runSubprocess({ command: "git", args: ["commit", "-m", "init"], cwd: repo, timeoutMs: 10_000 });
+
+    // Create 1 untracked dirty file with spaces
+    await writeFile(path.join(repo, "notes with space.txt"), "dirty", "utf8");
+
+    const info = await inspectWorkspace(repo);
+    expect(info.exists).toBe(true);
+    expect(info.isDirectory).toBe(true);
+    expect(info.isGitRepo).toBe(true);
+    expect(info.branch).toBe("main");
+    expect(info.dirtyCount).toBe(1);
+    expect(info.packageScripts).toEqual(expect.arrayContaining(["typecheck", "lint", "test"]));
+    expect(info.suggestedVerifyCommands).toEqual([
+      "npm run typecheck",
+      "npm run lint",
+      "npm test",
+    ]);
+  });
+
+  it("inspects an empty unborn-HEAD Git repo, a non-Git folder, and a nonexistent path without throwing", async () => {
+    const unbornRepo = await makeTempDir("agy-ws-unborn-");
+    await runSubprocess({ command: "git", args: ["init", "-b", "develop"], cwd: unbornRepo, timeoutMs: 10_000 });
+
+    const unbornInfo = await inspectWorkspace(unbornRepo);
+    expect(unbornInfo.exists).toBe(true);
+    expect(unbornInfo.isGitRepo).toBe(true);
+    expect(unbornInfo.dirtyCount).toBe(0);
+
+    const plainDir = await makeTempDir("agy-ws-plain-");
+    const plainInfo = await inspectWorkspace(plainDir);
+    expect(plainInfo.exists).toBe(true);
+    expect(plainInfo.isDirectory).toBe(true);
+    expect(plainInfo.isGitRepo).toBe(false);
+    expect(plainInfo.branch).toBeNull();
+
+    const missingInfo = await inspectWorkspace(path.join(plainDir, "does-not-exist"));
+    expect(missingInfo.exists).toBe(false);
+    expect(missingInfo.isDirectory).toBe(false);
+    expect(missingInfo.isGitRepo).toBe(false);
+  });
+});
+
+describe("modelCatalog", () => {
+  it("parses agy models stdout, filters progress lines, and deduplicates", () => {
+    const raw = [
+      "Fetching available models...",
+      "gemini-4-neon-high\tGemini Neon (High)",
+      "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+      "gemini-4-neon-high\tGemini Neon (High)",
+      "   ",
+    ].join("\n");
+
+    expect(parseAgyModelsOutput(raw)).toEqual([
+      { id: "gemini-4-neon-high", label: "Gemini Neon (High)" },
+      { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
+    ]);
+  });
+
+  it("parses top-level model and model_reasoning_effort from Codex config.toml while ignoring tables and comments", () => {
+    const toml = [
+      "# comment",
+      'model = "gpt-6.3-astra"',
+      'model_reasoning_effort = "high" # inline comment',
+      "",
+      "[profiles.fast]",
+      'model = "should-be-ignored"',
+      'model_reasoning_effort = "low"',
+    ].join("\n");
+
+    expect(parseCodexConfigToml(toml)).toEqual({
+      model: "gpt-6.3-astra",
+      effort: "high",
+    });
+  });
+
+  it("caches AGY CLI models, supports forceRefresh, and falls back gracefully on CLI error", async () => {
+    const dir = await makeTempDir("agy-models-cfg-");
+    const codexCfg = path.join(dir, "config.toml");
+    await writeFile(
+      codexCfg,
+      'model = "gpt-6.3-astra"\nmodel_reasoning_effort = "medium"\n',
+      "utf8"
+    );
+
+    let calls = 0;
+    const okRunner = async (opts: SubprocessOptions): Promise<SubprocessResult> => {
+      calls++;
+      expect(opts.args).toEqual(["models"]);
+      return {
+        exitCode: 0,
+        stdout: "gemini-4-neon-high\tGemini Neon (High)\nclaude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n",
+        stderr: "Fetching available models...\n",
+        timedOut: false,
+        aborted: false,
+        durationMs: 12,
+      };
+    };
+
+    const service = createModelCatalogService({
+      envConfig: loadEnvConfig({ AGY_MODEL: "gemini-4-neon-high", AGY_EFFORT: "high" }),
+      runner: okRunner,
+      codexConfigPath: codexCfg,
+      cacheTtlMs: 60_000,
+    });
+
+    const first = await service.getCatalog(false);
+    const second = await service.getCatalog(false);
+    expect(calls).toBe(1);
+    expect(first.agy.source).toBe("cli");
+    expect(first.agy.models.map((m) => m.id)).toEqual([
+      "gemini-4-neon-high",
+      "claude-sonnet-5-5-high",
+    ]);
+    expect(first.codex.source).toBe("config");
+    expect(first.codex.defaultModel).toBe("gpt-6.3-astra");
+    expect(first.codex.defaultEffort).toBe("medium");
+    expect(second.fetchedAt).toBe(first.fetchedAt);
+
+    await service.getCatalog(true);
+    expect(calls).toBe(2);
+
+    // Failing CLI falls back cleanly without throwing
+    const failingService = createModelCatalogService({
+      envConfig: loadEnvConfig({}),
+      runner: async () => ({
+        exitCode: 1,
+        stdout: "",
+        stderr: "agy binary not found",
+        timedOut: false,
+        aborted: false,
+        durationMs: 5,
+      }),
+      codexConfigPath: path.join(dir, "missing.toml"),
+    });
+
+    const fallback = await failingService.getCatalog(true);
+    expect(fallback.agy.source).toBe("fallback");
+    expect(fallback.agy.models.length).toBeGreaterThan(0);
+    expect(fallback.codex.source).toBe("fallback");
+    expect(fallback.codex.models.length).toBeGreaterThan(0);
+  });
+});

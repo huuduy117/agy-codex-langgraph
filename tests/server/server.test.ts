@@ -1,18 +1,26 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadEnvConfig } from "../../src/config/env.js";
 import {
   createWorkflowServer,
   type RunningWorkflowServer,
+  type WorkflowServerOptions,
 } from "../../src/server.js";
 
 const servers: RunningWorkflowServer[] = [];
+const tempDirs: string[] = [];
 
-async function startTestServer(): Promise<RunningWorkflowServer> {
+async function startTestServer(
+  overrides: Partial<WorkflowServerOptions> = {}
+): Promise<RunningWorkflowServer> {
   const srv = await createWorkflowServer({
     host: "127.0.0.1",
     port: 0,
     envConfig: loadEnvConfig({}),
     defaultStepDelayMs: 0,
+    ...overrides,
   });
   servers.push(srv);
   return srv;
@@ -45,6 +53,10 @@ afterEach(async () => {
   while (servers.length > 0) {
     const srv = servers.pop()!;
     await srv.close();
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -188,5 +200,119 @@ describe("Workflow HTTP/SSE bridge server", () => {
     expect(chunk).toContain("event: snapshot");
     expect(chunk).toContain(threadId);
     controller.abort();
+  });
+
+  it("exposes /api/models, /api/fs/list, /api/workspaces/inspect, persists per-agent configs, and validates real-cli repoPath", async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "agy-srv-ws-"));
+    tempDirs.push(tempDir);
+
+    const srv = await startTestServer({
+      modelCatalogRunner: async () => ({
+        exitCode: 0,
+        stdout: "gemini-4-neon-high\tGemini Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n",
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 10,
+      }),
+    });
+
+    // 1. /api/models
+    const modelsRes = await fetch(`${srv.baseUrl}/api/models`);
+    expect(modelsRes.status).toBe(200);
+    const catalog = (await modelsRes.json()) as {
+      agy: { source: string; models: Array<{ id: string }>; efforts: string[] };
+      codex: { models: Array<{ id: string }>; efforts: string[] };
+    };
+    expect(catalog.agy.source).toBe("cli");
+    expect(catalog.agy.models.map((m) => m.id)).toContain("gemini-4-neon-high");
+    expect(catalog.agy.efforts).toContain("xhigh");
+    expect(catalog.codex.models.length).toBeGreaterThan(0);
+
+    // 2. /api/fs/list valid & missing
+    const fsRes = await fetch(
+      `${srv.baseUrl}/api/fs/list?path=${encodeURIComponent(tempDir)}`
+    );
+    expect(fsRes.status).toBe(200);
+    const fsData = (await fsRes.json()) as { currentPath: string; entries: unknown[] };
+    expect(fsData.currentPath).toBe(path.resolve(tempDir));
+
+    const fsMissingRes = await fetch(
+      `${srv.baseUrl}/api/fs/list?path=${encodeURIComponent(path.join(tempDir, "missing"))}`
+    );
+    expect(fsMissingRes.status).toBe(404);
+
+    // 3. /api/workspaces/inspect
+    const inspectRes = await fetch(`${srv.baseUrl}/api/workspaces/inspect`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: tempDir }),
+    });
+    expect(inspectRes.status).toBe(200);
+    const inspected = (await inspectRes.json()) as {
+      exists: boolean;
+      isDirectory: boolean;
+      isGitRepo: boolean;
+    };
+    expect(inspected.exists).toBe(true);
+    expect(inspected.isDirectory).toBe(true);
+    expect(inspected.isGitRepo).toBe(false);
+
+    // 4. POST /api/runs with agentConfigs + verifyCommands stores resolved values
+    const runRes = await fetch(`${srv.baseUrl}/api/runs`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        task: "Check per-agent overrides",
+        repoPath: tempDir,
+        dryRun: true,
+        dryRunScenario: "approve",
+        autoApprovePlan: true,
+        verifyCommands: ["npm run lint", "npm test"],
+        agentConfigs: {
+          agyPlanner: { model: "gemini-4-neon-xhigh", effort: "xhigh" },
+          codexWorker: { model: "gpt-6.3-astra", effort: "high" },
+          agyReviewer: { model: "claude-opus-5-5-high", effort: "medium" },
+        },
+      }),
+    });
+    expect(runRes.status).toBe(201);
+    const created = (await runRes.json()) as {
+      threadId: string;
+      run: {
+        verifyCommands: string[];
+        agentConfigs: {
+          agyPlanner: { model: string | null; effort: string | null };
+          codexWorker: { model: string | null; effort: string | null };
+          agyReviewer: { model: string | null; effort: string | null };
+        };
+      };
+    };
+    expect(created.run.verifyCommands).toEqual(["npm run lint", "npm test"]);
+    expect(created.run.agentConfigs.agyPlanner).toEqual({
+      model: "gemini-4-neon-xhigh",
+      effort: "xhigh",
+    });
+    expect(created.run.agentConfigs.codexWorker).toEqual({
+      model: "gpt-6.3-astra",
+      effort: "high",
+    });
+    expect(created.run.agentConfigs.agyReviewer).toEqual({
+      model: "claude-opus-5-5-high",
+      effort: "medium",
+    });
+    await waitForRunStatus(srv.baseUrl, created.threadId, ["done"]);
+
+    // 5. POST /api/runs with dryRun: false rejects nonexistent repoPath early with HTTP 400
+    const badPathRes = await fetch(`${srv.baseUrl}/api/runs`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        task: "Fail fast on invalid repo path",
+        repoPath: path.join(tempDir, "does-not-exist"),
+        dryRun: false,
+      }),
+    });
+    expect(badPathRes.status).toBe(400);
   });
 });

@@ -13,6 +13,8 @@ import {
   type AdapterBundle,
   type AgyAdapter,
   type CodexAdapter,
+  type PerAgentOverrides,
+  type SubprocessRunnerFn,
   type Verifier,
 } from "./types.js";
 
@@ -20,6 +22,8 @@ export interface CreateAdaptersOptions {
   dryRun?: boolean;
   scenario?: DryRunScenario;
   realVerifier?: Verifier;
+  agentConfigs?: PerAgentOverrides;
+  runner?: SubprocessRunnerFn;
 }
 
 export function createAdapters(
@@ -36,19 +40,51 @@ export function createAdapters(
     };
   }
 
+  const plannerModel = options.agentConfigs?.agyPlanner?.model ?? config.agyModel;
+  const plannerEffort =
+    options.agentConfigs?.agyPlanner?.effort ?? config.agyEffort;
+  const reviewerModel =
+    options.agentConfigs?.agyReviewer?.model ?? config.agyModel;
+  const reviewerEffort =
+    options.agentConfigs?.agyReviewer?.effort ?? config.agyEffort;
+  const codexModel = options.agentConfigs?.codexWorker?.model ?? config.codexModel;
+  const codexEffort =
+    options.agentConfigs?.codexWorker?.effort ?? config.codexEffort;
+
   let agy: AgyAdapter;
+  let agyReviewer: AgyAdapter | undefined;
   if (config.agyMode === "api") {
     throw new UnsupportedAdapterModeError("agy", config.agyMode);
   } else if (config.agyMode === "mock") {
     agy = new MockAgyAdapter({ scenario });
   } else {
-    agy = new AgyCliAdapter({
-      bin: config.agyBin,
-      model: config.agyModel,
-      effort: config.agyEffort,
-      extraArgs: config.agyExtraArgs,
-      timeoutMs: config.agentTimeoutMs,
-    });
+    agy = new AgyCliAdapter(
+      {
+        bin: config.agyBin,
+        model: plannerModel,
+        effort: plannerEffort,
+        extraArgs: config.agyExtraArgs,
+        timeoutMs: config.agentTimeoutMs,
+      },
+      options.runner
+    );
+
+    if (
+      options.agentConfigs?.agyReviewer ||
+      reviewerModel !== plannerModel ||
+      reviewerEffort !== plannerEffort
+    ) {
+      agyReviewer = new AgyCliAdapter(
+        {
+          bin: config.agyBin,
+          model: reviewerModel,
+          effort: reviewerEffort,
+          extraArgs: config.agyExtraArgs,
+          timeoutMs: config.agentTimeoutMs,
+        },
+        options.runner
+      );
+    }
   }
 
   let codex: CodexAdapter;
@@ -57,15 +93,18 @@ export function createAdapters(
   } else if (config.codexMode === "mock") {
     codex = new MockCodexAdapter();
   } else {
-    codex = new CodexCliAdapter({
-      bin: config.codexBin,
-      sandbox: config.codexSandbox,
-      approveForMe: config.codexApproveForMe,
-      model: config.codexModel,
-      effort: config.codexEffort,
-      extraArgs: config.codexExtraArgs,
-      timeoutMs: config.agentTimeoutMs,
-    });
+    codex = new CodexCliAdapter(
+      {
+        bin: config.codexBin,
+        sandbox: config.codexSandbox,
+        approveForMe: config.codexApproveForMe,
+        model: codexModel,
+        effort: codexEffort,
+        extraArgs: config.codexExtraArgs,
+        timeoutMs: config.agentTimeoutMs,
+      },
+      options.runner
+    );
   }
 
   const verifier =
@@ -76,5 +115,5 @@ export function createAdapters(
       maxDiffChars: config.maxDiffChars,
       maxErrorTailChars: config.maxErrorTailChars,
     });
-  return { agy, codex, verifier };
+  return { agy, agyReviewer, codex, verifier };
 }

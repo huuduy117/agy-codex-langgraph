@@ -20,6 +20,7 @@ import {
 
 export interface WorkflowGraphDeps {
   agy: AgyAdapter;
+  agyReviewer?: AgyAdapter;
   codex: CodexAdapter;
   verifier: Verifier;
   checkpointer?: BaseCheckpointSaver;
@@ -61,7 +62,7 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
     .addNode(
       "agy_reviewer",
       createAgyReviewerNode({
-        agy: deps.agy,
+        agy: deps.agyReviewer ?? deps.agy,
         logger,
       })
     )

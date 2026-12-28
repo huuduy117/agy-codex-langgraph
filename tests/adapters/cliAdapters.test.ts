@@ -407,4 +407,105 @@ describe("createAdapters factory", () => {
     const bundle = createAdapters(loadEnvConfig({}));
     expect(bundle.verifier).toBeInstanceOf(DeterministicVerifier);
   });
+
+  it("wires independent per-agent model and effort overrides for agyPlanner, codexWorker, and agyReviewer", async () => {
+    const seenArgs: Array<{ command: string; args: string[] }> = [];
+    const runner = async (opts: SubprocessOptions): Promise<SubprocessResult> => {
+      seenArgs.push({ command: opts.command, args: opts.args });
+      if (opts.args[0] === "exec") {
+        const outFile = opts.args[opts.args.indexOf("-o") + 1]!;
+        await writeFile(
+          outFile,
+          JSON.stringify({
+            status: "COMPLETED",
+            summary: "Done",
+            modifiedFiles: ["src/a.ts"],
+          }),
+          "utf8"
+        );
+        return {
+          exitCode: 0,
+          stdout: "",
+          stderr: "",
+          timedOut: false,
+          aborted: false,
+          durationMs: 5,
+        };
+      }
+
+      const isPlan = opts.stdin?.includes("AGY Planner");
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          status: "SUCCESS",
+          structured_output: isPlan
+            ? {
+                steps: ["Step 1"],
+                allowedFiles: ["src/a.ts"],
+                acceptanceCriteria: ["Passes"],
+              }
+            : {
+                decision: "APPROVE",
+                issues: [],
+                instructions: "Clean",
+              },
+        }),
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 5,
+      };
+    };
+
+    const bundle = createAdapters(loadEnvConfig({}), {
+      runner,
+      agentConfigs: {
+        agyPlanner: { model: "gemini-4-neon-xhigh", effort: "xhigh" },
+        codexWorker: { model: "gpt-6.3-astra", effort: "high" },
+        agyReviewer: { model: "claude-opus-5-5-high", effort: "medium" },
+      },
+    });
+
+    expect(bundle.agyReviewer).toBeDefined();
+    expect(bundle.agyReviewer).not.toBe(bundle.agy);
+
+    await bundle.agy.plan({
+      task: "Implement feature",
+      repoPath: "C:\\fake\\repo",
+      repoContext: "",
+    });
+    await bundle.codex.execute({
+      task: "Implement feature",
+      repoPath: "C:\\fake\\repo",
+      plan: { steps: ["s"], allowedFiles: ["src/a.ts"], acceptanceCriteria: ["c"] },
+      iteration: 1,
+    });
+    await bundle.agyReviewer!.review({
+      task: "Implement feature",
+      repoPath: "C:\\fake\\repo",
+      plan: { steps: ["s"], allowedFiles: ["src/a.ts"], acceptanceCriteria: ["c"] },
+      diff: "+ok",
+      verifyResult: {
+        passed: true,
+        exitCode: 0,
+        summary: "ok",
+        rawErrorTail: "",
+        outOfScopeFiles: [],
+      },
+      codexResult: null,
+      iteration: 1,
+      maxIterations: 3,
+    });
+
+    expect(seenArgs).toHaveLength(3);
+    expect(seenArgs[0]!.args).toEqual(
+      expect.arrayContaining(["--model", "gemini-4-neon-xhigh", "--effort", "xhigh"])
+    );
+    expect(seenArgs[1]!.args).toEqual(
+      expect.arrayContaining(["--model", "gpt-6.3-astra", "--effort", "high"])
+    );
+    expect(seenArgs[2]!.args).toEqual(
+      expect.arrayContaining(["--model", "claude-opus-5-5-high", "--effort", "medium"])
+    );
+  });
 });

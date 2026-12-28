@@ -457,4 +457,56 @@ describe("Workflow StateGraph integration tests", () => {
     expect(result.status).toBe("DONE");
     expect(result.iteration).toBe(2);
   });
+
+  it("uses dedicated agyReviewer adapter for review when provided while keeping agy for planner", async () => {
+    let plannerPlans = 0;
+    let plannerReviews = 0;
+    let reviewerReviews = 0;
+
+    const plannerAgy = new MockAgyAdapter({
+      onPlan: () => {
+        plannerPlans++;
+        return {
+          steps: ["Step 1"],
+          allowedFiles: ["src/a.ts"],
+          acceptanceCriteria: ["Passes"],
+        };
+      },
+      onReview: () => {
+        plannerReviews++;
+        return { decision: "BLOCKED", issues: ["Wrong adapter"], instructions: "" };
+      },
+    });
+
+    const reviewerAgy = new MockAgyAdapter({
+      onReview: () => {
+        reviewerReviews++;
+        return { decision: "APPROVE", issues: [], instructions: "Approved by reviewer" };
+      },
+    });
+
+    const graph = createWorkflowGraph({
+      agy: plannerAgy,
+      agyReviewer: reviewerAgy,
+      codex: new MockCodexAdapter(),
+      verifier: new MockVerifier({ scenario: "approve" }),
+      checkpointer: new MemorySaver(),
+      logger: silentLogger,
+    });
+
+    const result = await graph.invoke(
+      {
+        task: "Split planner/reviewer adapters",
+        repoPath: "C:\\fake\\repo",
+        autoApprovePlan: true,
+        maxIterations: 2,
+      },
+      { configurable: { thread_id: "split-agy-adapters" } }
+    );
+
+    expect(result.status).toBe("DONE");
+    expect(plannerPlans).toBe(1);
+    expect(plannerReviews).toBe(0);
+    expect(reviewerReviews).toBe(1);
+  });
 });

@@ -13,12 +13,25 @@ import { Command, MemorySaver } from "@langchain/langgraph";
 import { z } from "zod";
 import { createAdapters } from "./adapters/factory.js";
 import type { DryRunScenario } from "./adapters/mockAdapters.js";
-import type { AgyAdapter, CodexAdapter, Verifier } from "./adapters/types.js";
+import type {
+  AdapterBundle,
+  SubprocessRunnerFn,
+} from "./adapters/types.js";
 import { loadEnvConfig, type EnvConfig } from "./config/env.js";
 import { createWorkflowGraph } from "./graph/workflowGraph.js";
 import type { HumanEscalationInterruptPayload } from "./nodes/humanEscalationNode.js";
 import type { PlanApprovalInterruptPayload } from "./nodes/humanPlanGateNode.js";
 import type { StepLogEvent, WorkflowLogger } from "./observability/logger.js";
+import {
+  createModelCatalogService,
+  RunAgentConfigsSchema,
+  type RunAgentConfigs,
+} from "./server/modelCatalog.js";
+import {
+  FsPathError,
+  inspectWorkspace,
+  listDirectoryEntries,
+} from "./server/workspaceService.js";
 import {
   EscalationResumeSchema,
   PlanGateResumeSchema,
@@ -42,6 +55,17 @@ export interface VisitedEdge {
   target: string;
 }
 
+export interface ResolvedAgentSetting {
+  model: string | null;
+  effort: string | null;
+}
+
+export interface ResolvedRunAgentConfigs {
+  agyPlanner: ResolvedAgentSetting;
+  codexWorker: ResolvedAgentSetting;
+  agyReviewer: ResolvedAgentSetting;
+}
+
 export interface RunSnapshot {
   threadId: string;
   createdAt: string;
@@ -52,6 +76,8 @@ export interface RunSnapshot {
   dryRunScenario: DryRunScenario;
   autoApprovePlan: boolean;
   maxIterations: number;
+  verifyCommands: string[];
+  agentConfigs: ResolvedRunAgentConfigs;
   runStatus: RunLifecycleStatus;
   activeNode: string | null;
   visitedNodes: string[];
@@ -68,6 +94,8 @@ export interface WorkflowServerOptions {
   envConfig?: EnvConfig;
   defaultStepDelayMs?: number;
   staticDir?: string;
+  modelCatalogRunner?: SubprocessRunnerFn;
+  codexConfigPath?: string;
 }
 
 export interface RunningWorkflowServer {
@@ -86,6 +114,12 @@ const CreateRunRequestSchema = z.object({
   autoApprovePlan: z.boolean().default(false),
   maxIterations: z.number().int().min(1).max(20).optional(),
   stepDelayMs: z.number().int().min(0).max(3000).optional(),
+  verifyCommands: z.array(z.string().trim().min(1)).max(12).optional(),
+  agentConfigs: RunAgentConfigsSchema.optional(),
+});
+
+const InspectWorkspaceRequestSchema = z.object({
+  path: z.string().trim().min(1, "Workspace path is required."),
 });
 
 interface RunSession {
@@ -116,11 +150,32 @@ function delayWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+function resolveRunAgentConfigs(
+  envConfig: EnvConfig,
+  overrides?: RunAgentConfigs
+): ResolvedRunAgentConfigs {
+  return {
+    agyPlanner: {
+      model: overrides?.agyPlanner?.model ?? envConfig.agyModel ?? null,
+      effort: overrides?.agyPlanner?.effort ?? envConfig.agyEffort ?? null,
+    },
+    codexWorker: {
+      model: overrides?.codexWorker?.model ?? envConfig.codexModel ?? null,
+      effort: overrides?.codexWorker?.effort ?? envConfig.codexEffort ?? null,
+    },
+    agyReviewer: {
+      model: overrides?.agyReviewer?.model ?? envConfig.agyModel ?? null,
+      effort: overrides?.agyReviewer?.effort ?? envConfig.agyEffort ?? null,
+    },
+  };
+}
+
 function wrapAdaptersForStreaming(
-  adapters: { agy: AgyAdapter; codex: CodexAdapter; verifier: Verifier },
+  adapters: AdapterBundle,
   stepDelayMs: number,
   onNodeStart: (node: string) => void
-): { agy: AgyAdapter; codex: CodexAdapter; verifier: Verifier } {
+): AdapterBundle {
+  const reviewerBase = adapters.agyReviewer ?? adapters.agy;
   return {
     agy: {
       name: adapters.agy.name,
@@ -132,7 +187,20 @@ function wrapAdaptersForStreaming(
       async review(input, signal) {
         onNodeStart("agy_reviewer");
         await delayWithSignal(stepDelayMs, signal);
-        return adapters.agy.review(input, signal);
+        return reviewerBase.review(input, signal);
+      },
+    },
+    agyReviewer: {
+      name: reviewerBase.name,
+      async plan(input, signal) {
+        onNodeStart("agy_planner");
+        await delayWithSignal(stepDelayMs, signal);
+        return reviewerBase.plan(input, signal);
+      },
+      async review(input, signal) {
+        onNodeStart("agy_reviewer");
+        await delayWithSignal(stepDelayMs, signal);
+        return reviewerBase.review(input, signal);
       },
     },
     codex: {
@@ -303,6 +371,12 @@ export async function createWorkflowServer(
     options.staticDir ??
     path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web", "dist");
 
+  const modelCatalogService = createModelCatalogService({
+    envConfig,
+    runner: options.modelCatalogRunner,
+    codexConfigPath: options.codexConfigPath,
+  });
+
   const sessions = new Map<string, RunSession>();
 
   const syncGraphSnapshot = async (session: RunSession): Promise<void> => {
@@ -407,10 +481,65 @@ export async function createWorkflowServer(
             agyMode: envConfig.agyMode,
             codexMode: envConfig.codexMode,
             codexSandbox: envConfig.codexSandbox,
+            agyModel: envConfig.agyModel ?? null,
+            agyEffort: envConfig.agyEffort ?? null,
+            codexModel: envConfig.codexModel ?? null,
+            codexEffort: envConfig.codexEffort ?? null,
             maxIterations: envConfig.maxIterations,
             verifyCommands: envConfig.verifyCommands,
           },
         });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/models") {
+        const refreshParam = url.searchParams.get("refresh");
+        const forceRefresh = refreshParam === "1" || refreshParam === "true";
+        const catalog = await modelCatalogService.getCatalog(forceRefresh);
+        sendJson(res, 200, catalog);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/fs/list") {
+        const targetPath = url.searchParams.get("path") ?? undefined;
+        try {
+          const listing = await listDirectoryEntries(targetPath);
+          sendJson(res, 200, listing);
+        } catch (err) {
+          if (err instanceof FsPathError) {
+            sendJson(res, err.statusCode, { error: err.message });
+          } else {
+            sendJson(res, 400, {
+              error:
+                err instanceof Error ? err.message : "Failed to list directory",
+            });
+          }
+        }
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/workspaces/inspect") {
+        let body: unknown;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : "Invalid JSON body",
+          });
+          return;
+        }
+
+        const parsed = InspectWorkspaceRequestSchema.safeParse(body);
+        if (!parsed.success) {
+          sendJson(res, 400, {
+            error: "Invalid workspace inspection request",
+            issues: formatZodIssues(parsed.error),
+          });
+          return;
+        }
+
+        const inspection = await inspectWorkspace(parsed.data.path);
+        sendJson(res, 200, inspection);
         return;
       }
 
@@ -447,14 +576,39 @@ export async function createWorkflowServer(
         const now = new Date().toISOString();
         const repoPath = params.repoPath || process.cwd();
         const maxIterations = params.maxIterations ?? envConfig.maxIterations;
+        const verifyCommands =
+          params.verifyCommands && params.verifyCommands.length > 0
+            ? params.verifyCommands
+            : envConfig.verifyCommands;
+        const resolvedAgentConfigs = resolveRunAgentConfigs(
+          envConfig,
+          params.agentConfigs
+        );
         const stepDelayMs = params.dryRun
           ? (params.stepDelayMs ?? defaultStepDelayMs)
           : 0;
 
+        if (!params.dryRun) {
+          try {
+            const repoStat = await stat(path.resolve(repoPath));
+            if (!repoStat.isDirectory()) {
+              sendJson(res, 400, {
+                error: `Target workspace path is not a directory: ${repoPath}`,
+              });
+              return;
+            }
+          } catch {
+            sendJson(res, 400, {
+              error: `Target workspace directory does not exist: ${repoPath}`,
+            });
+            return;
+          }
+        }
+
         const realVerifier = params.dryRun
           ? undefined
           : new DeterministicVerifier({
-              verifyCommands: envConfig.verifyCommands,
+              verifyCommands,
               verifyTimeoutMs: envConfig.verifyTimeoutMs,
               maxDiffChars: envConfig.maxDiffChars,
               maxErrorTailChars: envConfig.maxErrorTailChars,
@@ -466,6 +620,7 @@ export async function createWorkflowServer(
             dryRun: params.dryRun,
             scenario: params.dryRunScenario,
             realVerifier,
+            agentConfigs: params.agentConfigs,
           });
         } catch (err) {
           sendJson(res, 400, {
@@ -484,6 +639,8 @@ export async function createWorkflowServer(
           dryRunScenario: params.dryRunScenario,
           autoApprovePlan: params.autoApprovePlan,
           maxIterations,
+          verifyCommands,
+          agentConfigs: resolvedAgentConfigs,
           runStatus: "running",
           activeNode: "agy_planner",
           visitedNodes: ["trigger"],
@@ -546,6 +703,7 @@ export async function createWorkflowServer(
 
         session.graph = createWorkflowGraph({
           agy: wrappedAdapters.agy,
+          agyReviewer: wrappedAdapters.agyReviewer,
           codex: wrappedAdapters.codex,
           verifier: wrappedAdapters.verifier,
           checkpointer: new MemorySaver(),
