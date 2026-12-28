@@ -14,7 +14,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "cli": "tsx src/cli.ts",
-    "dry-run": "tsx src/cli.ts --dry-run"
+    "dry-run": "tsx src/cli.ts --dry-run",
+    "server": "tsx src/server.ts",
+    "ui:install": "npm --prefix web install",
+    "ui:build": "npm --prefix web run build",
+    "ui": "tsx scripts/dev-ui.ts"
   },
   "engines": {
     "node": ">=22.0.0"

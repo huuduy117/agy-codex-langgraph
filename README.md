@@ -121,7 +121,25 @@ npm run cli -- --repo "C:\Workspace\Dev\my-target-repo" --task "Fix bug xử lý
 
 ---
 
-## 3. Đổi Checkpointer sang SQLite / PostgreSQL (v2)
+## 3. Giao diện Trực quan (Lunation-Style Node Editor UI)
+
+Dự án đi kèm **Workflow Studio** (React + `@xyflow/react` trong `web/` kết nối trực tiếp tới `src/server.ts` qua HTTP/SSE tại `127.0.0.1:4380`, tùy chỉnh bằng `UI_API_PORT`), cho phép theo dõi đồ thị node real-time, xem `git diff` đã lọc theo `changedFiles` và duyệt/sửa trực tiếp 2 cổng `interrupt()` ngay trên trình duyệt:
+
+```powershell
+# Cài dependencies frontend lần đầu
+npm run ui:install
+
+# Chạy đồng thời API/SSE bridge (127.0.0.1:4380) + Vite UI (http://127.0.0.1:5173)
+npm run ui
+
+# Build production cho UI (server sẽ tự phục vụ web/dist tại http://127.0.0.1:4380)
+npm run ui:build
+npm run server
+```
+
+---
+
+## 4. Đổi Checkpointer sang SQLite / PostgreSQL (v2)
 
 `createCheckpointer()` nhận `CheckpointerConfig` và `customDrivers` trả về `BaseCheckpointSaver`, không cần sửa bất kỳ dòng nào trong `StateGraph`:
 

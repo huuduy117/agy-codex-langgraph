@@ -58,13 +58,16 @@ export interface AgyPlannerNodeDeps {
 export function createAgyPlannerNode(deps: AgyPlannerNodeDeps) {
   const collectContext = deps.repoContextCollector ?? collectRepoContext;
 
-  return withStepTelemetry("agy_planner", deps.logger, async (state) => {
+  return withStepTelemetry("agy_planner", deps.logger, async (state, config) => {
     const repoContext = await collectContext(state.repoPath);
-    const rawPlan = await deps.agy.plan({
-      task: state.task,
-      repoPath: state.repoPath,
-      repoContext,
-    });
+    const rawPlan = await deps.agy.plan(
+      {
+        task: state.task,
+        repoPath: state.repoPath,
+        repoContext,
+      },
+      config?.signal
+    );
     const plan = PlanSchema.parse(rawPlan);
 
     return {

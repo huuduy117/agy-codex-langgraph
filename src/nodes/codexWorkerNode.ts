@@ -14,7 +14,7 @@ export interface CodexWorkerNodeDeps {
 }
 
 export function createCodexWorkerNode(deps: CodexWorkerNodeDeps) {
-  return withStepTelemetry("codex_worker", deps.logger, async (state) => {
+  return withStepTelemetry("codex_worker", deps.logger, async (state, config) => {
     if (!state.plan) {
       throw new Error("codex_worker reached without an approved plan.");
     }
@@ -26,14 +26,17 @@ export function createCodexWorkerNode(deps: CodexWorkerNodeDeps) {
 
     let codexResult: CodexExecution;
     try {
-      codexResult = await deps.codex.execute({
-        task: state.task,
-        repoPath: state.repoPath,
-        plan: state.plan,
-        iteration: nextIteration,
-        reviewFeedback: state.review,
-        humanGuidance: state.humanGuidance,
-      });
+      codexResult = await deps.codex.execute(
+        {
+          task: state.task,
+          repoPath: state.repoPath,
+          plan: state.plan,
+          iteration: nextIteration,
+          reviewFeedback: state.review,
+          humanGuidance: state.humanGuidance,
+        },
+        config?.signal
+      );
     } catch (err) {
       if (err instanceof SchemaValidationError) {
         // Exhausted schema retries fail the node transparently per spec Section 4 & 6.1.3

@@ -10,17 +10,20 @@ export interface VerifyNodeDeps {
 }
 
 export function createVerifyNode(deps: VerifyNodeDeps) {
-  return withStepTelemetry("verify_node", deps.logger, async (state) => {
+  return withStepTelemetry("verify_node", deps.logger, async (state, config) => {
     if (!state.plan) {
       throw new Error("verify_node reached without a plan.");
     }
 
-    const { diff, verifyResult } = await deps.verifier.verify({
-      repoPath: state.repoPath,
-      plan: state.plan,
-      baseline: state.workspaceBaseline,
-      iteration: state.iteration,
-    });
+    const { diff, verifyResult } = await deps.verifier.verify(
+      {
+        repoPath: state.repoPath,
+        plan: state.plan,
+        baseline: state.workspaceBaseline,
+        iteration: state.iteration,
+      },
+      config?.signal
+    );
 
     return {
       update: {

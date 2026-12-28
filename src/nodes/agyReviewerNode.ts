@@ -15,7 +15,7 @@ export interface AgyReviewerNodeDeps {
 }
 
 export function createAgyReviewerNode(deps: AgyReviewerNodeDeps) {
-  return withStepTelemetry("agy_reviewer", deps.logger, async (state) => {
+  return withStepTelemetry("agy_reviewer", deps.logger, async (state, config) => {
     if (!state.plan) {
       throw new Error("agy_reviewer reached without a plan.");
     }
@@ -23,16 +23,19 @@ export function createAgyReviewerNode(deps: AgyReviewerNodeDeps) {
       throw new Error("agy_reviewer reached without verifyResult.");
     }
 
-    const rawReview = await deps.agy.review({
-      task: state.task,
-      repoPath: state.repoPath,
-      plan: state.plan,
-      diff: state.diff,
-      verifyResult: state.verifyResult,
-      codexResult: state.codexResult,
-      iteration: state.iteration,
-      maxIterations: state.maxIterations,
-    });
+    const rawReview = await deps.agy.review(
+      {
+        task: state.task,
+        repoPath: state.repoPath,
+        plan: state.plan,
+        diff: state.diff,
+        verifyResult: state.verifyResult,
+        codexResult: state.codexResult,
+        iteration: state.iteration,
+        maxIterations: state.maxIterations,
+      },
+      config?.signal
+    );
 
     let review: Review = ReviewSchema.parse(rawReview);
 

@@ -126,3 +126,13 @@ export {
 } from "./graph/routing.js";
 export { createWorkflowGraph } from "./graph/workflowGraph.js";
 export type { WorkflowGraphDeps } from "./graph/workflowGraph.js";
+
+export { createWorkflowServer } from "./server.js";
+export type {
+  PendingInterruptPayload,
+  RunLifecycleStatus,
+  RunSnapshot,
+  RunningWorkflowServer,
+  VisitedEdge,
+  WorkflowServerOptions,
+} from "./server.js";
