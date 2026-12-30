@@ -2,6 +2,7 @@ import { runSubprocess } from "./adapters/subprocess.js";
 import {applyChoice,InterviewChoice,type InterviewInterrupt} from "./nodes/interview.js";
 import {Mode} from "./state/clarification.js";
 import {validateCi,type CiInterrupt} from "./nodes/offload.js";
+import {runTargeted,type Targeted} from "./verify/targeted.js";
 import {Meter,report,type Metrics,type BudgetInterrupt} from "./observability/metrics.js";
 import {recordTiming} from "./observability/logger.js";
 import {readRules,RulesDecision,type RulesInterrupt} from "./nodes/projectRules.js";
@@ -101,6 +102,7 @@ export interface ResolvedRunAgentConfigs {
 export interface RunSnapshot {
   metrics?:Metrics;
   graphVersion?:number;
+  targeted?:Targeted;
   interview?:{mode:z.infer<typeof Mode>;limit:number};
   epic?:Membership;
   queueHold?:boolean;
@@ -1079,7 +1081,7 @@ export async function createWorkflowServer(
         return;
       }
 
-      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(events|resume|stop|logs|recovery|cleanup|replace|report|history))?$/.exec(
+      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(events|resume|stop|logs|recovery|cleanup|replace|report|history|targeted))?$/.exec(
         pathname
       );
 
@@ -1100,6 +1102,28 @@ export async function createWorkflowServer(
           return;
         }
 
+        if(subRoute==="targeted" && req.method==="POST"){
+          const run=session.snapshot;
+          const pending=run.pendingInterrupt;
+          const prior=run.targeted;
+          if(run.dryRun || pending?.type!=="ci" || run.runStatus!=="paused" || session.workers.size)
+            return sendJson(res,409,{error:"Checks require a paused CI handoff."});
+          const body=z.strictObject({file:z.string().max(512),reason:z.string().trim().min(1).max(500),
+            complexLogic:z.literal(true),fix:z.string().trim().min(1).max(500).optional()}).safeParse(await readJsonBody(req));
+          if(!body.success)return sendJson(res,400,{error:"One changed file and complexity reason required."});
+          try{
+            const result=await runTargeted({...body.data,repoPath:run.worktree?.cwd??run.repoPath,
+              affected:pending.files},prior,session.runner,entry=>{
+              if(run.pendingInterrupt!==pending||run.targeted!==prior||session.workers.size)
+                throw Error("The check is already reserved.");
+              run.targeted=entry;
+              store.save(run);
+            });
+            run.targeted={...result,tail:redactLog(result.tail)};
+            publish(session,"snapshot",run);
+            return sendJson(res,200,run.targeted);
+          }catch{return sendJson(res,409,{error:"Check unavailable or retry exhausted. Inspect the first failure."});}
+        }
         if(subRoute==="report"&&req.method==="GET"){
           const run=session.snapshot;
           const records=run.epic?localRuns(run.queueId).filter(s=>s.snapshot.epic?.version===run.epic!.version).map(s=>s.meter.data):[];
@@ -1221,6 +1245,7 @@ export async function createWorkflowServer(
           }
           const pendingType = session.snapshot.pendingInterrupt.type;
           if(pending.type==="ci"){
+            if(session.workers.size)return sendJson(res,409,{error:"Wait for the active check."});
             let choice;
             try{choice=await validateCi(session.snapshot.state as WorkflowState,body);}
             catch(e){return sendJson(res,e instanceof z.ZodError?400:409,{error:"Provide current CI evidence for the reviewed commit."});}

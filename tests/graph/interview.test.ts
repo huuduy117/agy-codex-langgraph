@@ -61,3 +61,25 @@ it("3F reuses the same decision context for three sourced facts then pauses for 
   expect(result.clarification?.decisions.map(d=>d.answeredBy)).toEqual(["subagent","subagent","subagent"]);
   expect(result.clarification?.pending?.topic).toBe("D");
 });
+it("3B revises a previous decision without leaking superseded answers into planning",async()=>{
+  const base=new MockAgyAdapter();
+  const agy=new MockAgyAdapter({scenario:"approve",onClarify:async req=>{
+    const index=req.interview.decisions.length;
+    if(index===3)return base.clarify(req);
+    return {kind:"ask",question:{topic:"Q"+index,text:"Question "+index,required:true,
+      options:[],recommendedId:null,rationale:"Explicit choice",fileRefs:[]}};
+  }});
+  const {graph}=fixture("always",agy);
+  let state=await graph.invoke(input,config);
+  async function submit(fields:Record<string,string>){
+    const s=state.clarification!;
+    state=await graph.invoke(new Command({resume:{...fields,questionId:s.pending!.id,revision:s.revision}}),config);
+  }
+  await submit({action:"answer",text:"old-one"});
+  await submit({action:"answer",text:"old-two"});
+  await submit({action:"revise",editId:state.clarification!.decisions[0]!.id});
+  for(const text of ["new-one","new-two","new-three"])await submit({action:"answer",text});
+  expect(state.status).toBe("DONE");
+  expect(agy.planCalls[0]?.task).not.toMatch(/old-one|old-two/);
+  expect(state.clarification!.specs[0]?.revision).toBe(2);
+});

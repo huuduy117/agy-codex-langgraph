@@ -73,3 +73,18 @@ it("3J caps output, stops on an unclear failure and allows one explained retry",
   await expect(runTargeted({...request,fix:"again"},second,run)).rejects.toThrow();
   await expect(runTargeted({...request,file:"."},undefined,run)).rejects.toThrow();
 });
+it("3G observes the intended assertion on the base and GREEN with an unchanged test",()=>fixture(async(root,git,v)=>{
+  await writeFile(path.join(root,"export.cjs"),"module.exports = false");
+  git("add","export.cjs");git("commit","-qm","base behavior");
+  const baseline=await v.captureBaseline(root);
+  const file="access.test.cjs";
+  await writeFile(path.join(root,file),"require('node:assert/strict').equal(require('./export.cjs'), true, 'admin access')");
+  const receipt=await recordTests(root,baseline,[file]);
+  const execute=()=>runSubprocess({command:process.execPath,cwd:root,args:[file],timeoutMs:5000});
+  const red=await execute();
+  expect(red.exitCode).toBe(1);
+  expect(red.stderr).toMatch(/AssertionError.*admin access/);
+  await writeFile(path.join(root,"export.cjs"),"module.exports = true");
+  await assertTestsFrozen(root,receipt);
+  expect((await execute()).exitCode).toBe(0);
+}));

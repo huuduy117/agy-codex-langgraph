@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { RunningWorkflowServer } from "../../src/server.js";
 import { runCli } from "../../src/cli.js";
+import { DeterministicVerifier } from "../../src/verify/verifier.js";
+import { loadEnvConfig } from "../../src/config/env.js";
 import { MockCodexAdapter } from "../../src/adapters/mockAdapters.js";
 import { failCandidate, integrationFixture } from "./integrationFixture.js";
 let dir: string, server: RunningWorkflowServer | undefined;
@@ -72,6 +74,7 @@ it("5D blocks a failing candidate through REST and CLI", async () => {
       ],
       {
         env: { ...env, AGY_MODE: "mock", CODEX_MODE: "mock" },
+        verifier: new DeterministicVerifier(loadEnvConfig(env)),
         io: {
           ask: async () => answers.shift() || "reject",
           writeOut: (l) => logs.push(l),

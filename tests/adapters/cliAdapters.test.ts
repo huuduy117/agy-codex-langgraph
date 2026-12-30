@@ -658,6 +658,7 @@ describe("createAdapters factory", () => {
     });
     await bundle.codex.execute({
       task: "Run task",
+      phase: "implementation",
       repoPath: "C:\\fake\\repo",
       plan: { steps: ["s"], allowedFiles: ["src/a.ts"], acceptanceCriteria: ["c"] },
       iteration: 1,
@@ -665,6 +666,9 @@ describe("createAdapters factory", () => {
 
     expect(calls).toHaveLength(2);
     expect(calls[0]!.timeoutMs).toBe(480_000);
+    expect(calls[0]!.args).toEqual(expect.arrayContaining(["--sandbox","--mode","plan"]));
+    expect(calls[1]!.args).toEqual(expect.arrayContaining(["shell_tool","unified_exec","mcp_servers={}"]));
+    expect(calls[1]!.stdin).toContain("Do not run commands");
     expect(calls[1]!.timeoutMs).toBe(480_000);
     expect(calls[1]!.args[calls[1]!.args.indexOf("-s") + 1]).toBe("danger-full-access");
     expect(calls[1]!.args).toEqual(

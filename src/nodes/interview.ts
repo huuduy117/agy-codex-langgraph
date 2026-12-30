@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from "node:crypto";
-import {interrupt,type LangGraphRunnableConfig} from "@langchain/langgraph";
+import {interrupt,isGraphInterrupt,type LangGraphRunnableConfig} from "@langchain/langgraph";
 import {z} from "zod";
 import {analyzeImpact,formatImpact} from "./context.js";
 import {runSubprocess} from "../adapters/subprocess.js";
@@ -59,7 +59,7 @@ export function interviewSteps(deps:WorkflowGraphDeps){
       let raw;
       try{raw=await deps.agy.clarify(request(s),c.signal);}
       catch(e){
-        if(c.signal?.aborted || (e instanceof Error && e.name==="GraphInterrupt"))throw e;
+        if(c.signal?.aborted || isGraphInterrupt(e))throw e;
         return blocked("AGY clarification failed. Check skill availability or output schema.");
       }
       const result=Reply.safeParse(raw);
@@ -83,7 +83,7 @@ export function interviewSteps(deps:WorkflowGraphDeps){
           if(verified)return {clarification:verified};
         }
       }catch(e){
-        if(c.signal?.aborted || (e instanceof Error && e.name==="GraphInterrupt"))throw e;
+        if(c.signal?.aborted || isGraphInterrupt(e))throw e;
       }
       return {clarification:s.clarification};
     },

@@ -56,6 +56,7 @@ export interface CliIO {
 }
 
 export interface RunCliOptions {
+  verifier?:import("./adapters/types.js").Verifier;
   io?: CliIO;
   env?: NodeJS.ProcessEnv;
 }
@@ -389,12 +390,12 @@ export async function runCli(
 
     let tree:TaskTree|undefined;
     const meter=new Meter({events:[]},envConfig.budget);
-    const offload=!cliOpts.dryRun && (envConfig.codexMode!=="mock" || envConfig.agyMode!=="mock");
+    const offload=!cliOpts.dryRun && !options.verifier;
     const runner:SubprocessRunnerFn=meter.runner(request=>runSubprocess({...request,env:tree?taskEnv(tree,request.env):request.env}));
     const realVerifier = cliOpts.dryRun
       ? undefined
-      : new DeterministicVerifier({
-          offload:!cliOpts.dryRun,
+      : options.verifier ?? new DeterministicVerifier({
+          offload:true,
           gates:envConfig.gates,
           verifyCommands: envConfig.verifyCommands,
           verifyTimeoutMs: envConfig.verifyTimeoutMs,
@@ -494,14 +495,11 @@ export async function runCli(
         const raw=(await io.ask("Answer, /edit <decision ID> or /abort: ")).trim();
         const action=raw==="/abort"?{action:"abort"}:raw.startsWith("/edit ")?{action:"revise",editId:raw.slice(6)}:
           {action:"answer",...(q?.options.some(o=>o.id===raw)?{selectedId:raw}:{text:raw})};
-        try{
-          const choice=InterviewChoice.parse({...action,revision:value.revision,questionId:value.questionId});
-          applyChoice(result.clarification!,choice);
-          result=await graph.invoke(new Command({resume:choice}),runConfig);
-        }catch(error){
-          if(!(error instanceof Error) || !["ZodError","Invalid clarification action","Stale revision"].includes(error.name==="ZodError"?error.name:error.message))throw error;
-          io.writeErr("Invalid response.");
-        }
+        const parsed=InterviewChoice.safeParse({...action,revision:value.revision,questionId:value.questionId});
+        if(!parsed.success){io.writeErr("Invalid response.");continue;}
+        try{applyChoice(result.clarification!,parsed.data);}
+        catch{io.writeErr("Invalid response.");continue;}
+        result=await graph.invoke(new Command({resume:parsed.data}),runConfig);
         continue;
       }
       if(value?.type==="rules"){

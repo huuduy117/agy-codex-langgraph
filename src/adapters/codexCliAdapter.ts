@@ -230,11 +230,11 @@ export class CodexCliAdapter implements CodexAdapter {
 
     if (
       attempt === 0 &&
-      this.options.approveForMe &&
+      !restricted && this.options.approveForMe &&
       effectiveSandbox !== "read-only"
     ) {
       args.push("--approve-for-me");
-    } else if (!hasApprovalOverrideInExtraArgs(safeExtraArgs)) {
+    } else if (restricted || !hasApprovalOverrideInExtraArgs(safeExtraArgs)) {
       // Disable interactive approval prompts in non-interactive headless `codex exec`
       args.push("-c", 'approval_policy="never"');
     }
