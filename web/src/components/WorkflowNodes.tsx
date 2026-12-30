@@ -14,6 +14,9 @@ import {
   XCircle,
 } from "lucide-react";
 
+// React Flow ports are scoped to each node and referenced by canvas edges.
+const port = { input: 'in', output: 'out', model: 'model', retry: 'return', revise: 'revise-out', loop: 'loop-out' } as const;
+
 export type VisualNodeState = "idle" | "active" | "paused" | "done" | "failed";
 
 export interface LunationNodeData extends Record<string, unknown> {
@@ -95,7 +98,7 @@ export function TriggerNode({ data, selected }: NodeProps) {
       >
         <StatusCornerDot state={d.visualState} />
         {renderIcon(d.icon, d.color, 20)}
-        <Handle type="source" position={Position.Right} id="out" />
+        <Handle type="source" position={Position.Right} id={port.output} />
       </div>
       <div className="lunation-node-labels">
         <span className="lunation-node-title">{d.label}</span>
@@ -114,9 +117,9 @@ export function AgentNode({ data, selected }: NodeProps) {
       className={`lunation-agent-pill ${stateClassName(d.visualState, selected || d.isSelected)}`}
     >
       <StatusCornerDot state={d.visualState} />
-      <Handle type="target" position={d.icon === "reviewer" ? Position.Right : Position.Left} id="in" />
-      {d.icon === "codex" && <Handle type="target" position={Position.Left} id="return" style={{top:"82%"}} />}
-      {d.icon === "reviewer" && <Handle type="source" position={Position.Left} id="revise-out" style={{top:"18%"}} />}
+      <Handle type="target" position={d.icon === "reviewer" ? Position.Right : Position.Left} id={port.input} />
+      {d.icon === "codex" && <Handle type="target" position={Position.Left} id={port.retry} style={{top:"82%"}} />}
+      {d.icon === "reviewer" && <Handle type="source" position={Position.Left} id={port.revise} style={{top:"18%"}} />}
       {renderIcon(d.icon, d.color, 17)}
       <div style={{ minWidth: 0 }}>
         <div className="lunation-agent-title">{d.label}</div>
@@ -124,8 +127,8 @@ export function AgentNode({ data, selected }: NodeProps) {
           <div className="lunation-agent-sub">{d.sublabel}</div>
         ) : null}
       </div>
-      <Handle type="source" position={d.icon === "reviewer" ? Position.Left : Position.Right} id="out" />
-      <Handle type="source" position={Position.Bottom} id="model" />
+      <Handle type="source" position={d.icon === "reviewer" ? Position.Left : Position.Right} id={port.output} />
+      <Handle type="source" position={Position.Bottom} id={port.model} />
     </div>
   );
 }
@@ -137,7 +140,7 @@ export function SubModelNode({ data, selected }: NodeProps) {
       <div
         className={`lunation-tile model-circle ${stateClassName(d.visualState, selected || d.isSelected)}`}
       >
-        <Handle type="target" position={Position.Top} id="in" />
+        <Handle type="target" position={Position.Top} id={port.input} />
         {renderIcon(d.icon, d.color, 18)}
       </div>
       <div className="lunation-node-labels">
@@ -158,10 +161,10 @@ export function ActionTileNode({ data, selected }: NodeProps) {
         className={`lunation-tile ${stateClassName(d.visualState, selected || d.isSelected)}`}
       >
         <StatusCornerDot state={d.visualState} />
-        <Handle type="target" position={d.icon === "escalation" || d.icon === "done" || d.icon === "failed" ? Position.Right : Position.Left} id="in" />
+        <Handle type="target" position={d.icon === "escalation" || d.icon === "done" || d.icon === "failed" ? Position.Right : Position.Left} id={port.input} />
         {renderIcon(d.icon, d.color, 20)}
-        {d.icon !== "done" && d.icon !== "failed" && <Handle type="source" position={d.icon === "escalation" || d.icon === "verify" ? Position.Left : Position.Right} id="out" style={{top:d.icon === "verify" ? "72%" : "50%"}}/>}
-        {d.icon === "escalation" && <Handle type="source" position={Position.Right} id="loop-out" />}
+        {d.icon !== "done" && d.icon !== "failed" && <Handle type="source" position={d.icon === "escalation" || d.icon === "verify" ? Position.Left : Position.Right} id={port.output} style={{top:d.icon === "verify" ? "72%" : "50%"}}/>}
+        {d.icon === "escalation" && <Handle type="source" position={Position.Right} id={port.loop} />}
       </div>
       <div className="lunation-node-labels">
         <span className="lunation-node-title">{d.label}</span>

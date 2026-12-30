@@ -521,6 +521,8 @@ it("never calls Codex when the pre-write checkpoint cannot be saved", async () =
   const codex = new MockCodexAdapter();
   const graph = createWorkflowGraph({
     agy: new MockAgyAdapter(), codex, verifier: new MockVerifier(),
+    // Keep this persistence fixture independent of the checkout's impact-review gate.
+    repoContextCollector: async () => "",
     checkpointer:new BrokenSaver(),logger:silentLogger,
   });
   await expect(graph.invoke({task:"disk failure",repoPath:process.cwd(),autoApprovePlan:true},

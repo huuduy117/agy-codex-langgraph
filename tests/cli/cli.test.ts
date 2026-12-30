@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseCliArgs, runCli, type CliIO } from "../../src/cli.js";
 
@@ -49,7 +50,7 @@ describe("parseCliArgs", () => {
 
     expect(opts).toEqual({
       task: "Add health endpoint",
-      repo: "C:\\repo\\app",
+      repo: path.resolve("C:\\repo\\app"),
       dryRun: true,
       dryRunScenario: "escalate",
       autoApprove: true,
