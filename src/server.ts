@@ -1099,16 +1099,16 @@ export async function createWorkflowServer(
               return sendJson(res,409,{error:"Stale Epic or missing parent criteria. Review the draft again."});
           }
           const runs=expandEpic(snapshot,params.epic,target);
+          if(parent){
+            try{await checkResume(sessions.get(parent.threadId)!.snapshot);}
+            catch(error){return sendJson(res,409,{error:String(error)});}
+            if(sessions.get(parent.threadId)!.snapshot.retired)
+              return sendJson(res,409,{error:"Draft retired."});
+          }
           const existing=localRuns(queueId).filter(s=>s.snapshot.epic?.id===params.epic!.id);
           if(existing.length){
             if(existing[0]!.snapshot.epic!.version!==runs[0]!.epic!.version)return sendJson(res,409,{error:"Epic ID already in use."});
             return sendJson(res,200,{threads:existing.filter(s=>!s.snapshot.epic!.replacedBy).map(s=>s.snapshot.threadId)});
-          }
-          if(parent){
-            try{await checkResume(sessions.get(parent.threadId)!.snapshot);}
-            catch(error){return sendJson(res,409,{error:String(error)});}
-            if(sessions.get(parent.threadId)!.snapshot.retired||localRuns(queueId).some(s=>s.snapshot.epic?.id===params.epic!.id))
-              return sendJson(res,409,{error:"Draft already approved."});
           }
           const children=runs.map(createSession);
           store.saveAll(runs);
