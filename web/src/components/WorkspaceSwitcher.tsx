@@ -251,7 +251,7 @@ export function WorkspaceSwitcher({
         title={activeWorkspace.path || "Select workspace"}
         onClick={() => onOpenChange(!open)}
       >
-        <FolderGit2 size={15} strokeWidth={1.6} color="#DC7D56" />
+        <FolderGit2 size={15} strokeWidth={1.6} color="var(--accent)" />
         <span className="ws-trigger-name">
           {activeWorkspace.name || "Workspace"}
         </span>
@@ -323,7 +323,7 @@ export function WorkspaceSwitcher({
                     >
                       <span className="ws-item-check">
                         {isActive ? (
-                          <Check size={13} strokeWidth={2.2} color="#DC7D56" />
+                          <Check size={13} strokeWidth={2.2} color="var(--accent)" />
                         ) : null}
                       </span>
                       <div className="ws-item-meta">

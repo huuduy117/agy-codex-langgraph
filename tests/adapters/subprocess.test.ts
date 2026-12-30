@@ -132,3 +132,12 @@ describe("SubprocessRunner", () => {
     }
   });
 });
+
+it("does not launch a new worker after cancellation", async () => {
+  let started = false;
+  const signal = AbortSignal.abort(new Error("cancelled before spawn"));
+  await expect(runSubprocess({
+    command: process.execPath, args:["-v"], signal, onSpawn: () => { started = true; }
+  })).rejects.toThrow("cancelled before spawn");
+  expect(started).toBe(false);
+});

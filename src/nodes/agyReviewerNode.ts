@@ -1,4 +1,6 @@
-import type { AgyAdapter } from "../adapters/types.js";
+import {synthesis,guardCoverage} from "./reviewParts.js";
+import {evidenceCurrent} from "./qualityGate.js";
+import type { AgyAdapter,Verifier } from "../adapters/types.js";
 import {
   withStepTelemetry,
   type WorkflowLogger,
@@ -11,6 +13,8 @@ import {
 
 export interface AgyReviewerNodeDeps {
   agy: AgyAdapter;
+  verifier?:Verifier;
+  finalReview?:boolean;
   logger: WorkflowLogger;
 }
 
@@ -26,9 +30,10 @@ export function createAgyReviewerNode(deps: AgyReviewerNodeDeps) {
     const rawReview = await deps.agy.review(
       {
         task: state.task,
+          rules:state.rules,
         repoPath: state.repoPath,
         plan: state.plan,
-        diff: state.diff,
+        diff: synthesis(state),
         verifyResult: state.verifyResult,
         codexResult: state.codexResult,
         iteration: state.iteration,
@@ -37,7 +42,7 @@ export function createAgyReviewerNode(deps: AgyReviewerNodeDeps) {
       config?.signal
     );
 
-    let review: Review = ReviewSchema.parse(rawReview);
+    let review: Review = guardCoverage(state,ReviewSchema.parse(rawReview));
 
     // Safety guard: never allow APPROVE when deterministic verification failed
     if (review.decision === "APPROVE" && !state.verifyResult.passed) {
@@ -58,12 +63,18 @@ export function createAgyReviewerNode(deps: AgyReviewerNodeDeps) {
       };
     }
 
+    if(review.decision==="APPROVE" && state.codexResult?.status!=="COMPLETED") {
+      review={decision:"REVISE",issues:["Worker did not complete"],instructions:"Complete the approved task before approval."};
+    }
+    if(deps.verifier && !await evidenceCurrent(state,deps.verifier)) {
+      review={decision:"BLOCKED",issues:["Workspace changed after verification"],instructions:"Inspect the changes and verify again."};
+    }
     let nextStatus: WorkflowStatus;
     let routeTo: string;
 
     if (review.decision === "APPROVE" && state.verifyResult.passed) {
-      nextStatus = "DONE";
-      routeTo = "END";
+      nextStatus = deps.finalReview?"INTEGRATING":"DONE";
+      routeTo = deps.finalReview?"prepare_integration":"END";
     } else if (
       review.decision === "BLOCKED" ||
       state.iteration >= state.maxIterations

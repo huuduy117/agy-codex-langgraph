@@ -144,3 +144,21 @@ describe("runCli end-to-end", () => {
     expect(scripted.stdout.join("\n")).toContain("status=DONE");
   });
 });
+
+it("requests new evidence per revision and recovers from invalid quality input", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtemp,rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const repo = await mkdtemp(join(tmpdir(),"quality-cli-"));
+  try {
+    execFileSync("git",["init","-q",repo]);
+    const scripted=createScriptedIO(["invalid","confirm"," ","confirm","Evidence A","confirm","Evidence B"]);
+    const code=await runCli(["--repo",repo,"--task","Check","--auto-approve"],{
+      io:scripted.io,env:{AGY_MODE:"mock",CODEX_MODE:"mock",STUDIO_GATES:JSON.stringify({checks:[{name:"Node",command:"node -v"}],manual:[1]})}
+    });
+    expect(code).toBe(0);
+    expect(scripted.stderr).toHaveLength(2);
+    expect(scripted.stdout.join()).toContain("Evidence B");
+  } finally { await rm(repo,{recursive:true,force:true}); }
+});

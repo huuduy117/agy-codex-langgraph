@@ -2,11 +2,14 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useNodesState,
   type Edge,
+  type Viewport,
+  MarkerType,
   type Node,
 } from "@xyflow/react";
 import { Maximize2, Minus, Plus, RotateCcw, Sparkles } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { AgentConfigsDraft, ModelCatalog, RunSnapshot } from "../types";
 import { compactModelLabel } from "./AgentConfigControls";
 import {
@@ -16,14 +19,14 @@ import {
 } from "./WorkflowNodes";
 
 interface WorkflowCanvasProps {
+  focusNode: string | null;
   run: RunSnapshot | null;
   selectedNodeId: string | null;
   dryRun: boolean;
   agentConfigs: AgentConfigsDraft;
   modelCatalog: ModelCatalog | null;
   onSelectNode: (nodeId: string) => void;
-  onStopRun: () => void;
-  onFocusHitl: () => void;
+  onFocusHitl?: () => void;
 }
 
 function resolveNodeVisualState(
@@ -32,7 +35,8 @@ function resolveNodeVisualState(
 ): VisualNodeState {
   if (!run) return "idle";
 
-  if (run.activeNode === nodeId) {
+  if (run.activeNode === nodeId && run.runStatus === "interrupted") return "paused";
+  if (run.activeNode === nodeId && ["running", "paused"].includes(run.runStatus)) {
     return run.runStatus === "paused" ? "paused" : "active";
   }
 
@@ -72,56 +76,81 @@ function isEdgeTraversed(
 }
 
 const INITIAL_POSITIONS: Record<string, { x: number; y: number }> = {
-  guardrails_note: { x: 24, y: 0 },
-  trigger: { x: 76, y: 212 },
-  agy_planner: { x: 204, y: 213 },
-  agy_planner_model: { x: 255, y: 344 },
-  human_plan_gate: { x: 432, y: 212 },
-  codex_worker: { x: 562, y: 213 },
-  codex_worker_model: { x: 613, y: 344 },
-  verify_node: { x: 790, y: 212 },
-  agy_reviewer: { x: 920, y: 213 },
-  agy_reviewer_model: { x: 971, y: 344 },
-  done: { x: 1146, y: 138 },
-  human_escalation: { x: 1146, y: 288 },
-  failed: { x: 1294, y: 288 },
+  trigger: { x: 0, y: 30 },
+  agy_planner: { x: 154, y: 30 },
+  agy_planner_model: { x: 168, y: 126 },
+  human_plan_gate: { x: 342, y: 30 },
+  codex_worker: { x: 508, y: 30 },
+  codex_worker_model: { x: 522, y: 126 },
+  verify_node: { x: 704, y: 146 },
+  agy_reviewer: { x: 508, y: 261 },
+  agy_reviewer_model: { x: 522, y: 360 },
+  done: { x: 255, y: 209 },
+  human_escalation: { x: 255, y: 348 },
+  failed: { x: 18, y: 348 },
 };
 
 function CanvasInner({
+  focusNode,
   run,
   selectedNodeId,
   dryRun,
   agentConfigs,
   modelCatalog,
   onSelectNode,
-  onStopRun,
   onFocusHitl,
 }: WorkflowCanvasProps) {
-  const { fitView, zoomIn, zoomOut } = useReactFlow();
-  const [positions, setPositions] = useState(INITIAL_POSITIONS);
+  const { fitView, zoomIn, zoomOut, getViewport, setViewport } = useReactFlow();
+  const positions = INITIAL_POSITIONS;
+  const saved = useRef<Viewport | null>(null);
+  const thread = run?.threadId ?? "draft";
+  const previousThread = useRef(thread);
+  const viewports = useRef(new Map<string, Viewport>());
+  useEffect(() => {
+    if (previousThread.current === thread) return;
+    viewports.current.set(previousThread.current, saved.current ?? getViewport());
+    previousThread.current = thread;
+    saved.current = null;
+    const viewport = viewports.current.get(thread);
+    if (viewport) void setViewport(viewport);
+    else void fitView({ padding: 0.12 });
+  }, [thread, getViewport, setViewport, fitView]);
+  const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 220;
+  useEffect(() => {
+    if (!focusNode && !saved.current) return;
+    const frame = requestAnimationFrame(() => {
+      if (focusNode) {
+        saved.current ??= getViewport();
+        void fitView({ nodes: [{ id: focusNode }], maxZoom: 1.15, duration });
+      } else if (saved.current) {
+        void setViewport(saved.current, { duration });
+        saved.current = null;
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusNode, duration, getViewport, fitView, setViewport]);
 
-  const isLiveRun =
-    run !== null && (run.runStatus === "running" || run.runStatus === "paused");
-  const effectiveDryRun = isLiveRun && run ? run.dryRun : dryRun;
+  const hasRun = run !== null;
+  const effectiveDryRun = run?.dryRun ?? dryRun;
 
-  const plannerModel = isLiveRun
+  const plannerModel = hasRun
     ? run?.agentConfigs?.agyPlanner.model
     : agentConfigs.agyPlanner.model || modelCatalog?.agy.defaultModel;
-  const plannerEffort = isLiveRun
+  const plannerEffort = hasRun
     ? run?.agentConfigs?.agyPlanner.effort
     : agentConfigs.agyPlanner.effort || modelCatalog?.agy.defaultEffort;
 
-  const codexModel = isLiveRun
+  const codexModel = hasRun
     ? run?.agentConfigs?.codexWorker.model
     : agentConfigs.codexWorker.model || modelCatalog?.codex.defaultModel;
-  const codexEffort = isLiveRun
+  const codexEffort = hasRun
     ? run?.agentConfigs?.codexWorker.effort
     : agentConfigs.codexWorker.effort || modelCatalog?.codex.defaultEffort;
 
-  const reviewerModel = isLiveRun
+  const reviewerModel = hasRun
     ? run?.agentConfigs?.agyReviewer.model
     : agentConfigs.agyReviewer.model || modelCatalog?.agy.defaultModel;
-  const reviewerEffort = isLiveRun
+  const reviewerEffort = hasRun
     ? run?.agentConfigs?.agyReviewer.effort
     : agentConfigs.agyReviewer.effort || modelCatalog?.agy.defaultEffort;
 
@@ -146,27 +175,6 @@ function CanvasInner({
   const nodes: Node<LunationNodeData>[] = useMemo(
     () => [
       {
-        id: "guardrails_note",
-        type: "stickyNoteNode",
-        position: positions.guardrails_note!,
-        zIndex: -1,
-        draggable: true,
-        selectable: false,
-        data: {
-          label: "Guardrails & safety",
-          icon: "verify",
-          color: "#DFCB88",
-          visualState: "idle",
-          notes: [
-            "shell: false + taskkill /T /F",
-            "git status -z + SHA-256 baseline",
-            "allowedFiles exact path (no globs)",
-            "Codex schema retry: -s read-only",
-            "Scoped diff cap: 24,000 chars",
-          ],
-        },
-      },
-      {
         id: "trigger",
         type: "triggerNode",
         position: positions.trigger!,
@@ -187,7 +195,7 @@ function CanvasInner({
           label: "AGY Planner",
           sublabel: "PlanSchema",
           icon: "planner",
-          color: "#BDBDC7",
+          color: "var(--accent)",
           visualState: resolveNodeVisualState("agy_planner", run),
           isSelected: selectedNodeId === "agy_planner",
         },
@@ -211,9 +219,9 @@ function CanvasInner({
         position: positions.human_plan_gate!,
         data: {
           label: "Human Plan Gate",
-          sublabel: run?.autoApprovePlan ? "auto-approve" : "interrupt()",
+          sublabel: run?.autoApprovePlan && !run.state.rules ? "auto-approve" : "interrupt()",
           icon: "gate",
-          color: "#D47759",
+          color: "var(--warning)",
           visualState: resolveNodeVisualState("human_plan_gate", run),
           isSelected: selectedNodeId === "human_plan_gate",
         },
@@ -228,7 +236,7 @@ function CanvasInner({
             ? `iter ${run.state.iteration ?? 0}/${run.state.maxIterations ?? run.maxIterations}`
             : "bounded edits",
           icon: "codex",
-          color: "#BDBDC7",
+          color: "#77cde0",
           visualState: resolveNodeVisualState("codex_worker", run),
           isSelected: selectedNodeId === "codex_worker",
         },
@@ -264,10 +272,10 @@ function CanvasInner({
         type: "agentNode",
         position: positions.agy_reviewer!,
         data: {
-          label: "AGY Reviewer",
+          label: run?.pendingInterrupt?.type==="final"?"Final approval":"AGY Reviewer",
           sublabel: run?.state.review?.decision ?? "ReviewSchema",
           icon: "reviewer",
-          color: "#BDBDC7",
+          color: "#e9a4cc",
           visualState: resolveNodeVisualState("agy_reviewer", run),
           isSelected: selectedNodeId === "agy_reviewer",
         },
@@ -306,7 +314,7 @@ function CanvasInner({
           label: "Human Escalation",
           sublabel: "interrupt()",
           icon: "escalation",
-          color: "#D47759",
+          color: "var(--warning)",
           visualState: resolveNodeVisualState("human_escalation", run),
           isSelected: selectedNodeId === "human_escalation",
         },
@@ -342,7 +350,7 @@ function CanvasInner({
     const flowStyle = (source: string, target: string) => {
       const active = isEdgeTraversed(source, target, run);
       return {
-        stroke: active ? "#DC7D56" : "#54545C",
+        stroke: active ? "var(--accent)" : "#54545C",
         strokeWidth: active ? 1.8 : 1.4,
       };
     };
@@ -422,8 +430,9 @@ function CanvasInner({
         source: "agy_reviewer",
         sourceHandle: "revise-out",
         target: "codex_worker",
-        targetHandle: "revise-in",
+        targetHandle: "return",
         type: "smoothstep",
+        pathOptions: { offset: 30 },
         style: flowStyle("agy_reviewer", "codex_worker"),
       },
       {
@@ -440,8 +449,9 @@ function CanvasInner({
         source: "human_escalation",
         sourceHandle: "loop-out",
         target: "codex_worker",
-        targetHandle: "revise-in",
+        targetHandle: "return",
         type: "smoothstep",
+        pathOptions: { centerX: 464 },
         style: {
           ...flowStyle("human_escalation", "codex_worker"),
           strokeDasharray: isEdgeTraversed("human_escalation", "codex_worker", run)
@@ -480,35 +490,30 @@ function CanvasInner({
     ];
   }, [run]);
 
-  const handleNodeDragStop = useCallback((_: unknown, node: Node) => {
-    setPositions((prev) => ({
-      ...prev,
-      [node.id]: { x: node.position.x, y: node.position.y },
-    }));
-  }, []);
+  // React Flow needs the measured bounds even when live run data replaces a node.
+  const [layout, setLayout, onNodesChange] = useNodesState<Node>(nodes);
+  const rendered = layout.map((node, i) => ({ ...node, data: nodes[i]!.data }));
 
   const handleResetLayout = useCallback(() => {
-    setPositions(INITIAL_POSITIONS);
+    setLayout(prev => prev.map(n => ({ ...n, position: INITIAL_POSITIONS[n.id]! })));
     setTimeout(() => {
-      void fitView({ padding: 0.16, duration: 220 });
+      void fitView({ padding: 0.12, duration });
     }, 20);
-  }, [fitView]);
+  }, [fitView, duration, setLayout]);
 
   return (
     <div className="canvas-hatched">
       <ReactFlow
-        nodes={nodes}
+        nodes={rendered}
+        deleteKeyCode={null}
+        onNodesChange={onNodesChange}
         edges={edges}
         nodeTypes={workflowNodeTypes}
-        onNodeClick={(_, node) => {
-          if (node.id !== "guardrails_note") {
-            onSelectNode(node.id);
-          }
-        }}
-        onNodeDragStop={handleNodeDragStop}
+        onNodeClick={(_, node) => onSelectNode(node.id)}
         fitView
-        fitViewOptions={{ padding: 0.16 }}
-        minZoom={0.45}
+        defaultEdgeOptions={{ markerEnd: { type: MarkerType.ArrowClosed, color: "#8688a4" } }}
+        fitViewOptions={{ padding: 0.12 }}
+        minZoom={0.25}
         maxZoom={1.7}
         proOptions={{ hideAttribution: true }}
         nodesConnectable={false}
@@ -521,7 +526,7 @@ function CanvasInner({
           className="canvas-ctrl-btn"
           title="Fit to view"
           aria-label="Fit to view"
-          onClick={() => void fitView({ padding: 0.16, duration: 220 })}
+          onClick={() => void fitView({ padding: 0.12, duration })}
         >
           <Maximize2 size={15} strokeWidth={1.6} />
         </button>
@@ -530,7 +535,7 @@ function CanvasInner({
           className="canvas-ctrl-btn"
           title="Zoom in"
           aria-label="Zoom in"
-          onClick={() => void zoomIn({ duration: 180 })}
+          onClick={() => void zoomIn({ duration })}
         >
           <Plus size={15} strokeWidth={1.6} />
         </button>
@@ -539,7 +544,7 @@ function CanvasInner({
           className="canvas-ctrl-btn"
           title="Zoom out"
           aria-label="Zoom out"
-          onClick={() => void zoomOut({ duration: 180 })}
+          onClick={() => void zoomOut({ duration })}
         >
           <Minus size={15} strokeWidth={1.6} />
         </button>
@@ -554,33 +559,14 @@ function CanvasInner({
         </button>
       </div>
 
-      {/* Floating in-canvas Working / Paused capsule */}
-      {run && run.runStatus === "running" ? (
-        <div className="floating-status-capsule">
-          <span className="capsule-sparkle">
-            <Sparkles size={13} strokeWidth={2} />
-          </span>
-          <span className="capsule-label">
-            Working on {run.activeNode ?? "workflow"}...
-          </span>
-          <button
-            type="button"
-            className="capsule-action-btn"
-            onClick={onStopRun}
-          >
-            Stop
-          </button>
-        </div>
-      ) : null}
-
-      {run && run.runStatus === "paused" && run.pendingInterrupt ? (
+      {onFocusHitl && run && run.runStatus === "paused" && run.pendingInterrupt ? (
         <div className="floating-status-capsule">
           <span className="capsule-sparkle">
             <Sparkles size={13} strokeWidth={2} />
           </span>
           <span className="capsule-label">
             Paused at{" "}
-            {run.pendingInterrupt.type === "plan_approval"
+            {run.pendingInterrupt.type==="budget"?"budget":run.pendingInterrupt.type==="rules"?"project_rules":run.pendingInterrupt.type==="final"?"final_gate":run.pendingInterrupt.type==="quality"?"verify_node":run.pendingInterrupt.type === "plan_approval"
               ? "human_plan_gate"
               : "human_escalation"}
           </span>

@@ -1,3 +1,6 @@
+import {BudgetSchema} from "../observability/metrics.js";
+import { RulePolicies,type RulesOptions } from "../nodes/projectRules.js";
+import { GatesSchema, type Gates } from "../state/schemas.js";
 import { z } from "zod";
 
 export const AdapterModeSchema = z.enum(["cli", "mock", "api"]);
@@ -201,6 +204,14 @@ const RawEnvSchema = z.object({
     v ? splitArgsString(v) : []
   ),
   AGENT_TIMEOUT_MS: positiveIntString(180_000),
+  STUDIO_BUDGET:optionalTrimmedString.transform(raw=>raw?BudgetSchema.parse(JSON.parse(raw)):undefined),
+  STUDIO_RETENTION_DAYS:positiveIntString(30),
+  STUDIO_RULES: optionalTrimmedString.transform(raw=>raw?RulePolicies.parse(JSON.parse(raw)):undefined),
+  STUDIO_EPIC_CHECK: optionalTrimmedString,
+  STUDIO_FINAL_REVIEW: booleanString(false),
+  STUDIO_NPM_CI: booleanString(false),
+  STUDIO_WORKTREES: optionalTrimmedString,
+  STUDIO_GATES: optionalTrimmedString.transform(raw=>raw ? GatesSchema.parse(JSON.parse(raw)) : undefined),
   VERIFY_COMMANDS: optionalTrimmedString.transform((v) =>
     parseVerifyCommands(v ?? "npm run typecheck && npm test")
   ),
@@ -230,6 +241,14 @@ export interface EnvConfig {
   agyExtraArgs: string[];
   codexExtraArgs: string[];
   agentTimeoutMs: number;
+  budget?:z.infer<typeof BudgetSchema>;
+  retentionDays?:number;
+  rulePolicies?:RulesOptions["policies"];
+  epicCheck?:string;
+  finalReview?:boolean;
+  installDependencies?:boolean;
+  worktreeHome?: string;
+  gates?: Gates;
   verifyCommands: string[];
   verifyTimeoutMs: number;
   maxIterations: number;
@@ -243,6 +262,8 @@ export interface EnvConfig {
 
 export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
   const parsed = RawEnvSchema.parse(env);
+  if(parsed.STUDIO_FINAL_REVIEW&&(!parsed.STUDIO_WORKTREES||!parsed.STUDIO_GATES))
+    throw Error("STUDIO_FINAL_REVIEW requires STUDIO_WORKTREES and STUDIO_GATES");
   return {
     agyMode: parsed.AGY_MODE,
     codexMode: parsed.CODEX_MODE,
@@ -257,6 +278,14 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
     agyExtraArgs: parsed.AGY_EXTRA_ARGS,
     codexExtraArgs: parsed.CODEX_EXTRA_ARGS,
     agentTimeoutMs: parsed.AGENT_TIMEOUT_MS,
+    budget:parsed.STUDIO_BUDGET,
+    retentionDays:parsed.STUDIO_RETENTION_DAYS,
+    rulePolicies:parsed.STUDIO_RULES,
+    epicCheck:parsed.STUDIO_EPIC_CHECK,
+    finalReview:parsed.STUDIO_FINAL_REVIEW,
+    installDependencies:parsed.STUDIO_NPM_CI,
+    worktreeHome:parsed.STUDIO_WORKTREES,
+    gates: parsed.STUDIO_GATES,
     verifyCommands: parsed.VERIFY_COMMANDS,
     verifyTimeoutMs: parsed.VERIFY_TIMEOUT_MS,
     maxIterations: parsed.MAX_ITERATIONS,

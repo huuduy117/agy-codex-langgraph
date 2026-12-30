@@ -59,9 +59,11 @@ export class MockAgyAdapter implements AgyAdapter {
   async review(input: ReviewRequest): Promise<Review> {
     this.reviewCalls.push(input);
     if (this.options.onReview) {
-      return ReviewSchema.parse(await this.options.onReview(input));
+      const result=await this.options.onReview(input);
+      return input.partId?result:ReviewSchema.parse(result);
     }
 
+    if(input.partId)return {partId:input.partId,decision:"APPROVE",issues:[],instructions:"Mock part checked"};
     if (!input.verifyResult.passed) {
       return ReviewSchema.parse({
         decision: "REVISE",

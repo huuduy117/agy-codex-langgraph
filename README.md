@@ -10,14 +10,15 @@ Multi-Agent Workflow bằng **TypeScript (strict ESM)** và **LangGraph.js** k�
 flowchart TD
     START([START]) --> agy_planner
     agy_planner --> human_plan_gate
-    human_plan_gate -->|approve / edit / autoApprovePlan| codex_worker
+    human_plan_gate -->|approve / edit / autoApprovePlan| prepare_workspace
+    prepare_workspace --> codex_worker
     human_plan_gate -->|reject -> FAILED| END([END])
     codex_worker --> verify_node
     verify_node --> agy_reviewer
     agy_reviewer -->|"APPROVE & verifyResult.passed === true -> DONE"| END
-    agy_reviewer -->|"REVISE & iteration < maxIterations"| codex_worker
+    agy_reviewer -->|"REVISE & iteration < maxIterations"| prepare_workspace
     agy_reviewer -->|"BLOCKED or iteration >= maxIterations"| human_escalation
-    human_escalation -->|"continue (+extraIterations, guidance, addAllowedFiles)"| codex_worker
+    human_escalation -->|"continue (+extraIterations, guidance, addAllowedFiles)"| prepare_workspace
     human_escalation -->|"abort -> FAILED"| END
 ```
 
@@ -43,7 +44,7 @@ src/
 ├── verify/
 │   ├── workspaceGuard.ts          # git status --porcelain=v1 -uall -z + SHA-256 baseline + kiểm tra HEAD & allowedFiles
 │   └── verifier.ts                # Scoped git diff (chỉ trên changedFiles) + fail-fast verify commands + cắt gọn diff/tail
-├── persistence/checkpointer.ts    # MemorySaver (v1) + CheckpointerConfig interface sẵn cho SQLite/PostgreSQL (v2)
+├── persistence/checkpointer.ts    # MemorySaver, SQLite và driver PostgreSQL tùy chỉnh
 ├── observability/logger.ts        # Structured super-step logger (pretty/json), không nuốt LangGraph interrupt
 ├── nodes/                         # 6 node độc lập (human_plan_gate & human_escalation thuần trước interrupt())
 ├── graph/
@@ -121,7 +122,7 @@ npm run cli -- --repo "C:\Workspace\Dev\my-target-repo" --task "Fix bug xử lý
 
 ---
 
-## 3. Giao diện Trực quan (Lunation-Style Node Editor UI)
+## 3. Workflow Studio
 
 Dự án đi kèm **Workflow Studio** (React + `@xyflow/react` trong `web/` kết nối trực tiếp tới `src/server.ts` qua HTTP/SSE tại `127.0.0.1:4380`, tùy chỉnh bằng `UI_API_PORT`), hỗ trợ:
 - **Workspace Manager:** Chuyển/lưu nhiều workspace ngay trên breadcrumb góc trên trái, duyệt thư mục local trực tiếp trong ứng dụng (`/api/fs/list`), kiểm tra trạng thái Git branch/dirty (`/api/workspaces/inspect`) và cấu hình `verifyCommands` riêng cho từng repo.
@@ -142,18 +143,135 @@ npm run server
 
 ---
 
-## 4. Đổi Checkpointer sang SQLite / PostgreSQL (v2)
+## 4. Điều khiển Workflow Studio
 
-`createCheckpointer()` nhận `CheckpointerConfig` và `customDrivers` trả về `BaseCheckpointSaver`, không cần sửa bất kỳ dòng nào trong `StateGraph`:
+Chọn **New task** để mở bản nháp. Chọn workspace, chế độ Dry-run hoặc Real CLI, giới hạn lượt và model trước khi chạy. Cấu hình của nhiệm vụ đã tạo được lưu riêng. Real CLI cần một Git worktree hợp lệ.
 
-```ts
-import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
-import { createCheckpointer, createWorkflowGraph } from "./src/index.js";
+- **Execution** ghim thao tác chờ xử lý phía trên lịch sử. **View plan** hoặc **View review** mở rộng bảng và đưa node liên quan vào giữa canvas. Thu bảng để trở về góc nhìn cũ.
+- **Retry +1 iter** chỉ hiện khi reviewer trả về REVISE và đã hết lượt. Nút này giữ nguyên thread và dùng phản hồi gần nhất. Để thay đổi phạm vi, nhập hướng dẫn, số lượt và đường dẫn bổ sung rồi chọn **Continue**. Với BLOCKED, đọc lý do trước khi nhập hướng dẫn.
+- **Checks** hiển thị kết quả kiểm tra và diff. **Logs** mở nhật ký. Xóa log trên UI chỉ xóa danh sách sự kiện hiển thị. Lịch sử trong checkpoint và dữ liệu tệp có thể vẫn còn.
 
-const checkpointer = createCheckpointer(
-  { provider: "sqlite", connectionString: "./workflow-state.db" },
-  { sqlite: (conn) => SqliteSaver.fromConnString(conn) }
-);
+### Hàng đợi
 
-const graph = createWorkflowGraph({ agy, codex, verifier, checkpointer });
+Mỗi thư mục gốc Git worktree có một hàng đợi theo thứ tự nhận nhiệm vụ. Các thư mục con cùng worktree dùng chung hàng đợi. Dry-run ngoài Git dùng đường dẫn thư mục thực. Các workspace độc lập có thể chạy đồng thời trong một server. Không chạy nhiều server khác cơ sở dữ liệu trên cùng workspace.
+
+Nhiệm vụ chờ duyệt, chờ hướng dẫn hoặc chờ khôi phục vẫn giữ lượt. DONE tự chuyển sang nhiệm vụ kế. **Cancel queued task** chỉ bỏ nhiệm vụ chưa chạy. Khi tác vụ đang chạy bị dừng, bị từ chối, bị hủy hoặc lỗi, hàng đợi đó tạm dừng. Chọn **View cause**, kiểm tra tệp trong workspace, sau đó chọn **Resume queue** để cho nhiệm vụ kế tiếp chạy. Lệnh này không chạy lại nhiệm vụ đã lỗi.
+
+### Lưu trữ và khởi động lại
+
+Studio lưu snapshot, cấu hình nhiệm vụ, nhật ký, thứ tự hàng đợi và checkpoint LangGraph trong `~/.agy-codex/studio.sqlite` (Windows dùng `%USERPROFILE%\.agy-codex\studio.sqlite`). Có thể đặt `STUDIO_DB_PATH` đến tệp cục bộ ngoài repo. Chỉ một server sở hữu tệp tại một thời điểm. Sao lưu sau khi tắt server. Khi nâng cấp từ bản MemorySaver, hoàn tất các phiên cũ trước khi dừng server vì không thể nhập lại phiên chỉ nằm trong RAM.
+
+Cơ sở dữ liệu chứa nội dung công việc, câu lệnh kiểm tra, log và diff dưới dạng không mã hóa. Giữ quyền truy cập trong tài khoản cá nhân. Không nhập bí mật vào prompt hay lệnh kiểm tra. Chỉ chạy server trong môi trường local tin cậy. Nếu thay đổi chính sách CLI giữa hai lần chạy, kiểm tra lại cấu hình trước khi tạo nhiệm vụ mới.
+
+1. Khởi động lại bằng cùng đường dẫn SQLite. Nhiệm vụ đang chờ quyết định sẽ trở về bước đó. Hàng đợi khôi phục theo workspace.
+2. Nếu thấy **Workflow interrupted**, kiểm tra tiến trình cũ đã thoát. Chọn **View changes** để xem bước, tệp thay đổi và diff so với HEAD. Với repo chưa có commit, xem các thay đổi đã stage và chưa stage. File chưa theo dõi chỉ có bản xem trước giới hạn. Tệp đã sửa sẵn có thể chứa cả thay đổi từ trước.
+3. Chọn **Resume from checkpoint** sau khi kiểm tra. Bước bị ngắt có thể chạy lại, kể cả lệnh Verify có tác dụng phụ. Nếu thay đổi sau khi xem, chọn **Refresh changes**. Khi HEAD đổi, workspace sai, có file ngoài phạm vi, thiếu mốc hoặc tiến trình cũ chưa thoát, kiểm tra thủ công trước khi thử lại. **Abort** giữ nguyên các tệp và tạm dừng hàng đợi.
+4. Checkpoint lưu trạng thái và mã băm, không phải bản sao hoàn chỉnh của tệp. Ứng dụng không tự commit hay hoàn tác. Không thể xác minh mọi tiến trình con đã tự tách khỏi tiến trình gốc.
+
+CLI độc lập vẫn mặc định dùng bộ nhớ. Để dùng SQLite với CLI, đặt `CHECKPOINTER_PROVIDER=sqlite` và `CHECKPOINTER_CONNECTION_STRING` trỏ đến tệp khác. PostgreSQL cần truyền driver vào `createCheckpointer`.
+
+## 5. Kiểm thử
+
+```powershell
+npm run typecheck
+npm test
+npm run build
+npm run ui:build
+# Dùng Chrome có sẵn hoặc bỏ biến này và chạy npx playwright install chromium
+$env:BROWSER_CHANNEL = "chrome"
+npm run test:studio
 ```
+
+Kịch bản trình duyệt dùng server cổng ngẫu nhiên, SQLite tạm và adapter mô phỏng, kể cả khi kiểm tra nhãn Real CLI. Ảnh nằm trong `dist/`. Để tự kiểm tra Retry, chọn Dry-run, Scenario escalate, Max 1 iter, duyệt kế hoạch rồi bấm Retry hai lần. Kết quả là DONE 3/3 trên cùng thread.
+
+### Phân tích phạm vi khi lập kế hoạch
+
+Với CLI thật và Studio Real CLI, Plan Gate hiển thị các đường dẫn có liên quan và lý do chọn. Danh sách này chỉ để tham khảo. Quyền ghi vẫn theo `allowedFiles` của plan đã duyệt. Khi có cảnh báo yêu cầu xem lại, mở **View plan**, đối chiếu caller, test, phạm vi ghi rồi sửa, duyệt hoặc từ chối. Thiếu file chỉ định hoặc import cục bộ liên quan chưa giải được sẽ yêu cầu quyết định ngay cả lúc bật tự duyệt.
+
+Tìm kiếm dựa trên Git index trong thư mục đã chọn, tên và ký hiệu JS/TS, import tương đối cùng alias trong `tsconfig.json` tại đó. Tối đa 4.000 file nguồn, 128 KiB mỗi file, 8 MiB nội dung và ba bước phụ thuộc. Kết quả là gợi ý tĩnh, có thể thiếu import động, cấu hình kế thừa hoặc caller nằm ngoài thư mục đã chọn. Mở từ gốc repo khi thay đổi nhiều module. Bộ thu thập chỉ gửi metadata đường dẫn và lý do vào prompt. Studio Dry-run và CLI Dry-run tự duyệt bỏ qua phân tích thực tế.
+
+Sau restart, mở lại task đang chờ để xem thông tin đã lưu. Nếu thiếu ngữ cảnh trong phiên cũ, kiểm tra thủ công hoặc tạo task mới. Chạy `npm test -- tests/nodes tests/adapters` và `npm run ui:build` rồi `npm run test:studio` để thử Plan Gate và khôi phục với Git tạm.
+
+### Kiểm tra bắt buộc và duyệt bằng chứng
+
+Đặt `STUDIO_GATES` trong môi trường tin cậy của server hoặc CLI trước khi tạo task Real CLI. Khi bật, chỉ chạy lệnh trong danh sách này cho Verify. Ví dụ cho repo TypeScript có thư mục web
+
+```powershell
+$env:STUDIO_GATES='{"checks":[{"name":"Types","command":"npm run typecheck"},{"name":"Unit","command":"npm test"},{"name":"Build","command":"npm run build"},{"name":"Web","command":"npm run ui:build","paths":["web/"]}],"manual":[]}'
+```
+
+- Mục không chỉ định `criteria` áp dụng cho toàn bộ tiêu chí. `criteria:[1,2]` áp dụng cho AC-1 và AC-2 theo thứ tự trong plan đã duyệt. `paths` là các tiền tố đường dẫn trong Git. Nếu chưa xác định được file đã đổi, chạy toàn bộ. Thêm lint, test API, E2E, migration theo lệnh có thật của từng repo. Không dùng chính bộ thử trình duyệt làm lệnh đệ quy bên trong nó.
+- Dùng `manual:[2]` hoặc thêm `[manual]` trước tiêu chí để yêu cầu ghi bằng chứng tại Action Card. Chọn **Run checks again** để kiểm tra lại mà không gọi worker. Khi chạy CLI, nhập `confirm` và mô tả kiểm tra, `recheck` hoặc `abort`. Xem từng kết quả trong Checks.
+- Thiếu lệnh, vi phạm phạm vi hoặc lệnh tự thay đổi code sẽ khóa duyệt. Kiểm tra file, khôi phục thủ công nếu thích hợp và chạy lại Verify. Đổi chính sách thì tạo task mới. Giữ nguyên cấu hình cho lần chạy đang chờ khi restart. Không đặt khóa truy cập trong lệnh hoặc bằng chứng.
+- Khi không đặt `STUDIO_GATES`, giữ cấu hình `VERIFY_COMMANDS` cũ. Dry-run vẫn mô phỏng. Giới hạn hiện tại là lệnh kiểm tra phải được người vận hành lựa chọn đúng cho dự án, kết quả thành công của lệnh không tự chứng minh mọi yêu cầu nghiệp vụ.
+
+### Worktree Git riêng cho task
+
+Để bật cho task Real CLI mới, đặt `STUDIO_WORKTREES` thành một thư mục riêng bên ngoài mọi repo trước khi khởi động server hoặc CLI. Cần nhánh local có ít nhất một commit. Không đặt trong thư mục đồng bộ giữa các máy. Mỗi task tạo branch `studio/…` từ HEAD khi đến lượt. Xác nhận nếu muốn tiếp tục mà bỏ qua file chưa commit. Không tự sao chép file cấu hình riêng, bí mật hay thư mục phụ thuộc. Hàng đợi vẫn gắn với workspace gốc.
+
+Trong Activity, mở Worktree để xem đường dẫn, commit gốc, nhánh và dung lượng file lúc checkout. Lưu cùng DB và thư mục để khôi phục. Nếu worktree bị đổi nhánh, di chuyển, hoặc khởi tạo chưa hoàn tất, dừng và kiểm tra `git worktree list`. Đưa về đúng trạng thái trước khi Resume, hoặc giữ thư mục để kiểm tra và tạo task mới. Sau khi kết thúc, **Remove clean worktree** yêu cầu xác nhận, chỉ dọn cây sạch do Studio tạo và giữ lại branch. Thư mục còn file ignored, dữ liệu chưa lưu hoặc task cần phục hồi sẽ không được dọn tự động.
+
+Tùy chọn `STUDIO_NPM_CI=true` chỉ dùng với repo tin cậy có package-lock.json tại thư mục chạy. Khi bật, chạy `npm ci --ignore-scripts --no-audit --no-fund` trong worktree trước khi lập kế hoạch. Script test cần hỗ trợ `PORT=0` và dùng `STUDIO_TASK_DATA` cho dữ liệu riêng. Cache npm dùng thư mục riêng bên cạnh worktree. Dữ liệu phụ này được giữ lại khi dọn worktree. Git worktree không cách ly tài nguyên hệ thống hay dịch vụ dùng chung. Tắt biến cho task mới để quay về quy trình cũ.
+
+### Review toàn bộ thay đổi
+
+Khi bật `STUDIO_GATES`, tab Checks liệt kê từng phần theo file, trạng thái Git, vị trí và kết quả. Bản diff rút gọn chỉ dùng để xem nhanh. Mỗi phần tối đa 24.000 ký tự hoặc giới hạn thấp hơn từ `MAX_DIFF_CHARS`. Tính chi phí thêm một lượt reviewer cho từng phần và một lượt tổng hợp. Tổng ngân sách tự động là 64 phần và 1 MiB. File nhị phân, lỗi đọc hoặc vượt ngân sách cần người duyệt trực tiếp tại worktree và ghi bằng chứng trong Confirm checks.
+
+Sau gián đoạn, xem lại thay đổi trước khi tiếp tục. Nếu phiên bản file khác, Verify và review được chạy lại. Kết quả thiếu hoặc mã phần không khớp sẽ ngăn phê duyệt. Chỉ tắt `STUDIO_GATES` cho lượt mới để quay lại cách review cũ. Chưa tự tích hợp code ở bước review.
+
+### Duyệt cuối và tích hợp cục bộ
+
+Chỉ bật `STUDIO_FINAL_REVIEW=true` khi đã có `STUDIO_WORKTREES` và `STUDIO_GATES` trên repo thử nghiệm đáng tin cậy. Để tắt, kết thúc các lượt đang dở rồi bỏ cờ cho lượt mới. Tự duyệt plan không cấp quyền tích hợp. Dry-run vẫn là mô phỏng. Khi tắt duyệt cuối, DONE chỉ cho biết đã hoàn tất cục bộ.
+
+- Studio chuẩn bị commit bằng index tạm với đúng file đã duyệt. Bản checkout riêng ở thư mục có hậu tố `-candidate-…` chạy lại toàn bộ lệnh kiểm tra. Cần Git hỗ trợ `merge-tree --write-tree` để dựng lại khi nhánh đích có commit mới. Đổi lịch sử hoặc có xung đột thì dừng để xử lý trên một task mới. Diff ứng viên trên 1 MiB phải tách nhỏ.
+- Xem nhánh đích, diff, kết quả test và ghi chú thủ công. **Request changes** cần hướng dẫn và vẫn tuân thủ giới hạn iter. **Reject** giữ worktree. Nếu file hoặc HEAD đổi, chọn **Recheck** để kiểm tra và duyệt lại. CLI tương ứng dùng `revise`, `reject`, `recheck`. Chỉ **Integrate locally** hoặc `integrate` mới cho phép cập nhật nhánh đích sạch theo fast-forward đến đúng SHA. Không chạy tác vụ Git khác trên nhánh trong khi xác nhận.
+- Khi server dừng đột ngột, khởi động lại với cùng DB và cấu hình, xem thay đổi và đối chiếu SHA trước khi phục hồi. Nếu đã tích hợp, Studio đối chiếu HEAD và commit cha. Trường hợp không rõ, giữ nguyên worktree, checkpoint và khóa `refs/studio-locks/`, kiểm tra lịch sử Git trước khi xử lý. CLI mặc định lưu checkpoint trong bộ nhớ. Giữ các thư mục ứng viên để đối chiếu, xem `git worktree list` và dọn thủ công sau khi chắc chắn không cần khôi phục. Muốn đảo thay đổi đã tích hợp, tạo một task revert để review riêng. Không push hay deploy.
+
+### Epic và phụ thuộc
+
+Khi bật duyệt cuối, mở **Epics** trong Studio. Nhập mục tiêu rồi chọn **Propose tasks with AGY** để gọi Planner trên repo sạch. Hoặc nhập trực tiếp JSON. Xem lại trước khi chọn **Confirm and queue tasks**. Mỗi mục có một thread riêng. Phạm vi file và các tiêu chí được phân công vẫn bắt buộc khi sửa plan hoặc retry. Số trong `criteria` của từng task bắt đầu từ 1. Mỗi tiêu chí chung phải có ít nhất một task nhận.
+
+```json
+{
+  "id": "billing-1", "slots": 1,
+  "criteria": ["Invoice API stays compatible"],
+  "tasks": [
+    {"key":"A","task":"Update schema","depends":[],"files":["schema.ts"],"resources":["db"],"criteria":[1]},
+    {"key":"B","task":"Update API","depends":["A"],"files":["api.ts"],"resources":["db"],"criteria":[1]}
+  ]
+}
+```
+
+- Đề xuất mặc định dùng thứ tự bước của Planner. Sửa `depends` trước khi xác nhận để chạy các nhánh độc lập. Giới hạn 50 task. Giữ cùng ID và nội dung khi gửi lại. Đổi ID cho một Epic khác.
+- Chỉ đặt `slots: 2` khi dự án có môi trường test tách biệt. Các task phải có file và tài nguyên không trùng nhau. Danh sách tài nguyên trống sẽ chạy tuần tự. Dùng tên chung cho dịch vụ, cổng, cache và dữ liệu có thể xung đột. Người vận hành chịu trách nhiệm khai báo đầy đủ.
+- Khi lỗi, mở **View cause**, xem diff và lịch sử. **Resume queue** mở lại hàng đợi. Task khác đã lưu checkpoint tiếp tục từ đó. Sau restart dùng quy trình phục hồi có xem lại thay đổi. **Replace failed task** tạo thread sửa lỗi giữ nguyên phạm vi, liên kết lại các task còn chờ. Task phụ thuộc chỉ chạy khi các commit tiền nhiệm thuộc lịch sử nhánh đích. Tích hợp lần lượt và chọn **Recheck** nếu nhánh tiến lên.
+- Sau task cuối, chạy lại toàn bộ lệnh trên bản tích hợp và lệnh tổng thể `STUDIO_EPIC_CHECK` nếu có. Khi thất bại, Epic chưa hoàn tất và hàng đợi tạm dừng. Kiểm tra lỗi rồi tạo thay đổi sửa qua quy trình duyệt. Để quay lại chạy tuần tự, dùng task đơn lẻ hoặc Epic một vị trí. Không thay cấu hình của run đang dở.
+
+### Quy tắc của từng dự án
+
+Khai báo nguồn được phép theo thư mục Git gốc thực tế của từng repo. Ví dụ PowerShell dùng đường dẫn tuyệt đối trên máy của bạn.
+
+```powershell
+$env:STUDIO_RULES='[{"root":"C:/Workspace/billing","sources":[{"path":"AGENTS.md"},{"path":"docs/architecture.md","scope":"src/ui"},{"path":"docs/adr/001.md"},{"path":"tests/invoice.test.ts","scope":"src/billing"}]}]'
+```
+
+- Giới hạn 16 file, tổng 48.000 byte. Chỉ dùng file text trong commit hiện tại của nhánh nguồn. Chỉ định file an toàn cho cả ba tác nhân và cho lưu checkpoint. Tránh tài liệu có bí mật. Phạm vi tính từ Git root, đối chiếu đường dẫn trong task và plan. Tài liệu có dòng `Status: superseded`, `Status: deprecated`, `Status: obsolete`, `Status: retired` hoặc `@inactive` bị loại. Xem **Project rules** ở bảng phải để biết phiên bản.
+- Mỗi dòng `@require client=public-api` biểu diễn ràng buộc bắt buộc. Hai giá trị khác nhau cho cùng khóa sẽ chặn. Nội dung tự do cần người duyệt. Không có lệnh từ tài liệu nào được đăng ký làm lệnh kiểm tra. Workspace bật quy tắc luôn cần duyệt plan. Sửa xung đột ngoài task, commit tài liệu đã duyệt, chọn **Reload rules** rồi xem lại plan. Nếu chính worker đã sửa nguồn, kiểm tra diff và tách thay đổi tài liệu thành quy trình duyệt khác. **Propose a project lesson** tạo bản nháp trong cùng workspace, không sao chép log và không tự chạy.
+- Ví dụ bổ sung vào danh sách checks của `STUDIO_GATES` một mục `{"name":"UI boundary","command":"node C:/Workspace/Dev/agy-codex-langgraph/scripts/check-boundaries.mjs src/ui src/storage"}`. Chạy script đáng tin nằm ngoài phạm vi ghi của worker. Script kiểm tra import trực tiếp trong JS/TS theo đường dẫn tương đối hoặc từ Git root. Cần lệnh riêng cho alias, import động tính lúc chạy và ngôn ngữ khác.
+- Chỉ thay đổi STUDIO_RULES cho run mới. Khi phục hồi cần cùng cấu hình. Gỡ biến sau khi các run cũ kết thúc để quay lui.
+
+### Ngân sách, báo cáo và lịch sử
+
+Ví dụ cấu hình trước khi chạy Studio bằng PowerShell
+
+```powershell
+$env:STUDIO_BUDGET='{"task":{"calls":8,"ms":600000},"epic":{"calls":40}}'
+$env:STUDIO_RETENTION_DAYS='30'
+```
+
+- `calls` tính cả lần gọi lại do sai schema. `ms` cộng thời gian các bước agent, Verify và tích hợp đã đo. `tokens` và `usd` là giới hạn tùy chọn. Nếu thiếu dữ liệu ở giới hạn đang dùng, luồng sẽ dừng trước lượt gọi tiếp theo. Giới hạn kiểm tra giữa các lượt gọi. Một lệnh đã chạy có thể vượt ngân sách trước khi trả thông tin. Lượt đề xuất phân rã bằng AGY trước khi tạo Epic nằm ngoài ngân sách các task.
+- Khi chạm hạn mức, kiểm tra báo cáo và chọn Stop run hoặc cập nhật hạn mức của người vận hành, khởi động lại với cùng SQLite rồi chọn Recheck budget. CLI mặc định lưu trong bộ nhớ. Tránh khởi chạy lại lệnh đang ghi khi chưa đối chiếu thay đổi.
+- Chọn Runs hoặc Checks rồi Export JSON. API `GET /api/runs/<threadId>/report` xuất số liệu tổng hợp. Giá chỉ tính khi có model, chi phí USD và phiên bản giá từ phần metadata của adapter. Thiếu mẫu thì tổng tương ứng là null. Không dùng kết quả mô phỏng để dự toán chi phí thực.
+- Lịch sử mặc định 50 lượt mỗi trang. API hỗ trợ `queueId`, `before` dạng ISO UTC, `limit` từ 1 đến 100 và `offset`. Hàng đợi hoạt động độc lập với trang đang xem. Run cũ không có sự kiện đo chi tiết.
+- Mặc định giữ lịch sử ít nhất 30 ngày. Sau đó có thể chọn Delete saved history trong Runs và xác nhận để xóa cả checkpoint của run đã kết thúc. Không tự dọn. Run còn chờ, đang chặn hàng đợi, thuộc Epic hoặc còn worktree được bảo vệ. Trước khi dọn, đóng Studio để SQLite hoàn tất ghi và sao lưu DB. Thử phục hồi trên một **bản sao** tại đường dẫn khác qua STUDIO_DB_PATH. Dùng cùng cấu hình và kiểm tra trạng thái trước khi Resume.
+- Thử tải cục bộ trên DB tạm bằng `$env:STUDIO_LOAD_TEST='1'` rồi `npm run test:studio`. Kết quả lưu tại `dist/acceptance/phase8/load.json`. Các kịch bản hồi quy trình duyệt dùng server riêng trong lúc server thử tải phục vụ các lượt đọc nền.

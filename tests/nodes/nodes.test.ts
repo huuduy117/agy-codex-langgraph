@@ -23,7 +23,10 @@ function makeBaseState(overrides: Partial<WorkflowState> = {}): WorkflowState {
       allowedFiles: ["src/a.ts"],
       acceptanceCriteria: ["Tests pass"],
     },
+    coverage:null,
+    impact: null,
     codexResult: null,
+    iterationBaseline: null,
     workspaceBaseline: null,
     diff: "",
     verifyResult: null,
@@ -42,12 +45,7 @@ describe("createCheckpointer", () => {
     const mem = createCheckpointer({ provider: "memory" });
     expect(mem).toBeInstanceOf(MemorySaver);
 
-    expect(() =>
-      createCheckpointer({
-        provider: "sqlite",
-        connectionString: "file:./state.db",
-      })
-    ).toThrow(/@langchain\/langgraph-checkpoint-sqlite/);
+    expect(createCheckpointer({ provider: "sqlite", connectionString: ":memory:" }).constructor.name).toBe("SqliteSaver");
 
     expect(() =>
       createCheckpointer({
@@ -172,8 +170,16 @@ describe("agyReviewerNode", () => {
       true
     );
 
+    for(const status of ["PARTIAL","FAILED"] as const){
+      const denied=await reviewer(makeBaseState({
+        codexResult:{status,summary:"Incomplete",modifiedFiles:[]},
+        verifyResult:{passed:true,exitCode:0,summary:"OK",rawErrorTail:"",outOfScopeFiles:[]}
+      }));
+      expect(denied.status).not.toBe("DONE");
+    }
     const passed = await reviewer(
       makeBaseState({
+        codexResult:{status:"COMPLETED",summary:"Done",modifiedFiles:[]},
         iteration: 3,
         maxIterations: 3,
         verifyResult: {

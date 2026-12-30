@@ -152,3 +152,12 @@ export function withStepTelemetry(
     }
   };
 }
+
+export function recordTiming(metrics:import("./metrics.js").Metrics, created:string,status:string, now=Date.now()){
+  if(status==="running")metrics.queueMs??=Math.max(0,now-Date.parse(created));
+  if(status==="paused"||status==="interrupted")metrics.waitingSince??=now;
+  else if(metrics.waitingSince!==undefined){
+    metrics.waitMs=(metrics.waitMs??0)+Math.max(0,now-metrics.waitingSince);
+    delete metrics.waitingSince;
+  }
+}

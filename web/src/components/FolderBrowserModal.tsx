@@ -82,7 +82,7 @@ export function FolderBrowserModal({
       <div className="modal-card modal-browser" data-testid="folder-browser-modal">
         <div className="modal-header">
           <div className="modal-title-group">
-            <FolderGit2 size={16} strokeWidth={1.6} color="#DC7D56" />
+            <FolderGit2 size={16} strokeWidth={1.6} color="var(--accent)" />
             <span className="modal-title">Browse local folder</span>
           </div>
           <button

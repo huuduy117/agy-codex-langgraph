@@ -588,6 +588,8 @@ describe("createAdapters factory", () => {
     });
 
     expect(seenArgs).toHaveLength(3);
+    expect(seenArgs[0]!.args).toContain("--disable-slash-commands");
+    expect(seenArgs[2]!.args).toContain("--disable-slash-commands");
     expect(seenArgs[0]!.args).toEqual(
       expect.arrayContaining(["--model", "gemini-4-neon-xhigh", "--effort", "xhigh"])
     );
@@ -669,4 +671,17 @@ describe("createAdapters factory", () => {
       expect.arrayContaining(["-c", 'approval_policy="never"'])
     );
   });
+});
+
+it("requires the exact section field from AGY during partial review", async () => {
+  const agy = new AgyCliAdapter({bin:"agy", timeoutMs:1000, maxRetries:0}, async opts => {
+    expect(opts.stdin).toContain("partId exactly section-one");
+    return {exitCode:0,stdout:JSON.stringify({status:"SUCCESS", structured_output:{
+      decision:"APPROVE",issues:[],instructions:"ok",partId:"section-one"
+    }}),stderr:"",timedOut:false,aborted:false,durationMs:1};
+  });
+  const result=await agy.review({task:"check",repoPath:".",partId:"section-one",diff:"+ok",
+    plan:{steps:["read"],allowedFiles:["api.ts"],acceptanceCriteria:["stable"]},
+    codexResult:null,iteration:1,maxIterations:1,verifyResult:{passed:true,exitCode:0,summary:"ok",rawErrorTail:"",outOfScopeFiles:[]}});
+  expect(result.partId).toBe("section-one");
 });

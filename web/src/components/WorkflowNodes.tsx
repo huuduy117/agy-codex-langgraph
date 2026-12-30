@@ -34,7 +34,7 @@ export interface LunationNodeData extends Record<string, unknown> {
   color: string;
   visualState: VisualNodeState;
   isSelected?: boolean;
-  notes?: string[];
+
 }
 
 function renderIcon(icon: LunationNodeData["icon"], color: string, size = 20) {
@@ -76,13 +76,14 @@ function stateClassName(state: VisualNodeState, selected?: boolean): string {
 
 function StatusCornerDot({ state }: { state: VisualNodeState }) {
   if (state === "idle") return null;
-  if (state === "active" || state === "paused") {
-    return <span className="node-status-dot active" />;
-  }
-  if (state === "done") {
-    return <span className="node-status-dot done" />;
-  }
-  return <span className="node-status-dot failed" />;
+  const states = {
+    active: [Play, "Running"],
+    paused: [Hand, "Waiting"],
+    done: [CheckCircle2, "Done"],
+    failed: [XCircle, "Failed"],
+  } as const;
+  const [Icon, label] = states[state];
+  return <span className={`node-badge ${state}`}><Icon size={12} />{label}</span>;
 }
 
 export function TriggerNode({ data, selected }: NodeProps) {
@@ -113,9 +114,9 @@ export function AgentNode({ data, selected }: NodeProps) {
       className={`lunation-agent-pill ${stateClassName(d.visualState, selected || d.isSelected)}`}
     >
       <StatusCornerDot state={d.visualState} />
-      <Handle type="target" position={Position.Left} id="in" />
-      <Handle type="target" position={Position.Top} id="revise-in" />
-      <Handle type="source" position={Position.Top} id="revise-out" />
+      <Handle type="target" position={d.icon === "reviewer" ? Position.Right : Position.Left} id="in" />
+      {d.icon === "codex" && <Handle type="target" position={Position.Left} id="return" style={{top:"82%"}} />}
+      {d.icon === "reviewer" && <Handle type="source" position={Position.Left} id="revise-out" style={{top:"18%"}} />}
       {renderIcon(d.icon, d.color, 17)}
       <div style={{ minWidth: 0 }}>
         <div className="lunation-agent-title">{d.label}</div>
@@ -123,7 +124,7 @@ export function AgentNode({ data, selected }: NodeProps) {
           <div className="lunation-agent-sub">{d.sublabel}</div>
         ) : null}
       </div>
-      <Handle type="source" position={Position.Right} id="out" />
+      <Handle type="source" position={d.icon === "reviewer" ? Position.Left : Position.Right} id="out" />
       <Handle type="source" position={Position.Bottom} id="model" />
     </div>
   );
@@ -157,10 +158,10 @@ export function ActionTileNode({ data, selected }: NodeProps) {
         className={`lunation-tile ${stateClassName(d.visualState, selected || d.isSelected)}`}
       >
         <StatusCornerDot state={d.visualState} />
-        <Handle type="target" position={Position.Left} id="in" />
+        <Handle type="target" position={d.icon === "escalation" || d.icon === "done" || d.icon === "failed" ? Position.Right : Position.Left} id="in" />
         {renderIcon(d.icon, d.color, 20)}
-        <Handle type="source" position={Position.Right} id="out" />
-        <Handle type="source" position={Position.Bottom} id="loop-out" />
+        {d.icon !== "done" && d.icon !== "failed" && <Handle type="source" position={d.icon === "escalation" || d.icon === "verify" ? Position.Left : Position.Right} id="out" style={{top:d.icon === "verify" ? "72%" : "50%"}}/>}
+        {d.icon === "escalation" && <Handle type="source" position={Position.Right} id="loop-out" />}
       </div>
       <div className="lunation-node-labels">
         <span className="lunation-node-title">{d.label}</span>
@@ -172,24 +173,10 @@ export function ActionTileNode({ data, selected }: NodeProps) {
   );
 }
 
-export function StickyNoteNode({ data }: NodeProps) {
-  const d = data as LunationNodeData;
-  return (
-    <div className="lunation-sticky">
-      <div className="lunation-sticky-title">{d.label}</div>
-      <ul className="lunation-sticky-list">
-        {(d.notes ?? []).map((note) => (
-          <li key={note}>{note}</li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 export const workflowNodeTypes = {
   triggerNode: TriggerNode,
   agentNode: AgentNode,
   subModelNode: SubModelNode,
   actionTileNode: ActionTileNode,
-  stickyNoteNode: StickyNoteNode,
+
 };

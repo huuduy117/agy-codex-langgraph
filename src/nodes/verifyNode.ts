@@ -15,7 +15,7 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
       throw new Error("verify_node reached without a plan.");
     }
 
-    const { diff, verifyResult } = await deps.verifier.verify(
+    const { diff, verifyResult,coverage } = await deps.verifier.verify(
       {
         repoPath: state.repoPath,
         plan: state.plan,
@@ -28,12 +28,13 @@ export function createVerifyNode(deps: VerifyNodeDeps) {
     return {
       update: {
         diff,
+        coverage:coverage??null,
         verifyResult,
         status: "REVIEWING",
       },
       summary: verifyResult.summary,
       decision: verifyResult.passed ? "VERIFY_PASS" : "VERIFY_FAIL",
-      routeTo: "agy_reviewer",
+      routeTo: verifyResult.evidence && (verifyResult.evidence.block||(!verifyResult.passed&&!verifyResult.exitCode))?"quality_gate":"agy_reviewer",
     };
   });
 }

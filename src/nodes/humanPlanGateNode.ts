@@ -7,6 +7,7 @@ import { PlanGateResumeSchema, type Plan } from "../state/schemas.js";
 
 export interface PlanApprovalInterruptPayload {
   type: "plan_approval";
+  impact?: import('./context.js').Impact;
   task: string;
   plan: Plan;
 }
@@ -21,7 +22,7 @@ export function createHumanPlanGateNode(deps: HumanPlanGateNodeDeps) {
       throw new Error("human_plan_gate reached without a validated plan.");
     }
 
-    if (state.autoApprovePlan) {
+    if (state.autoApprovePlan && !state.rules && !state.impact?.requiresReview) {
       return {
         update: {
           status: "CODING",
@@ -36,6 +37,7 @@ export function createHumanPlanGateNode(deps: HumanPlanGateNodeDeps) {
     const payload: PlanApprovalInterruptPayload = {
       type: "plan_approval",
       task: state.task,
+      impact: state.impact ?? undefined,
       plan: state.plan,
     };
     const rawResume: unknown = interrupt(payload);

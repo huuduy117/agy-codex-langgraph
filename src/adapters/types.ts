@@ -12,12 +12,15 @@ export type SubprocessRunnerFn = (
 ) => Promise<SubprocessResult>;
 
 export interface PlanRequest {
+  rules?:import("../nodes/projectRules.js").ProjectRules|null;
   task: string;
   repoPath: string;
   repoContext: string;
 }
 
 export interface ReviewRequest {
+  rules?:import("../nodes/projectRules.js").ProjectRules|null;
+  partId?:string;
   task: string;
   repoPath: string;
   plan: Plan;
@@ -29,6 +32,7 @@ export interface ReviewRequest {
 }
 
 export interface CodexExecuteRequest {
+  rules?:import("../nodes/projectRules.js").ProjectRules|null;
   task: string;
   repoPath: string;
   plan: Plan;
@@ -45,6 +49,7 @@ export interface VerifyRequest {
 }
 
 export interface VerifyOutcome {
+  coverage?:import("../verify/coverage.js").Coverage;
   diff: string;
   verifyResult: VerifyResult;
 }

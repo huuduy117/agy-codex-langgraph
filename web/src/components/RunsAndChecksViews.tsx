@@ -1,14 +1,48 @@
+import {useEffect,useState} from "react";
+import {fetchUsage,reportPath,type Usage} from "../api";
 import { CheckCircle2, FileWarning, ShieldCheck, XCircle } from "lucide-react";
-import type { RunSnapshot } from "../types";
+import type { Evidence, RunSnapshot } from "../types";
 import { formatTimeoutShort } from "./AgentConfigControls";
 
+export function EvidenceList({data}:{data:Evidence}){
+  return <div className="field-group" data-testid="quality-evidence">
+    <strong>Acceptance criteria</strong>
+    {data.criteria.map(item=><div key={item.id}><b>{item.id}</b> · {item.text}
+      <div>{item.checks.join(", ")} {item.manual && (data.note ? "· confirmed" : "· needs manual confirmation")}</div>
+    </div>)}
+    {data.checks.map(item=><div key={item.name} className={item.status==="failed"?"hitl-error":""}>
+      {item.name} · {item.status} · {item.durationMs} ms · {item.detail}
+    </div>)}
+    {data.note && <p>{data.note}</p>}
+    {data.block && <div role="alert" className="hitl-error">{data.block}</div>}
+  </div>;
+}
+
+function RunUsage({run}:{run:RunSnapshot}){
+ const [data,setData]=useState<{usage:Usage;epic?:Usage}>();
+ const [error,setError]=useState("");
+ useEffect(()=>{
+   let active=true;
+   void fetchUsage(run.threadId).then(result=>{if(active){setError("");setData(result)}}).catch(err=>{if(active)setError(String(err))});
+   return ()=>{active=false};
+ },[run.threadId,run.updatedAt]);
+ const display=(u:Usage)=><div className="field-group tabular">
+   <div>{u.calls} calls · tokens {u.tokens??"unavailable"} ({u.tokenSamples}/{u.calls}) · USD {u.costUsd??"unavailable"} ({u.costSamples}/{u.calls})</div>
+   <div>Queue {u.queueMs} ms · Waiting {u.waitMs} ms · Agents {u.agentMs} ms · Verify {u.verifyMs} ms · Integration {u.integrationMs} ms</div>
+ </div>;
+ return <section className="stage-card" data-testid="usage"><div className="stage-card-header">
+   <strong>Usage · {run.dryRun?"Simulation":"Local"}</strong><a className="thread-link" href={reportPath(run.threadId)} download={"report-"+run.threadId+".json"}>Export JSON</a>
+ </div>{error||data&&display(data.usage)}{data?.epic&&<><strong>Epic total</strong>{display(data.epic)}</>}</section>;
+}
 interface RunsViewProps {
+  older?:()=>Promise<void>;
+  remove?:()=>Promise<void>;
   runs: RunSnapshot[];
   activeRun: RunSnapshot | null;
   onSelectRun: (threadId: string) => void;
 }
 
-export function RunsView({ runs, activeRun, onSelectRun }: RunsViewProps) {
+export function RunsView({ runs, activeRun, onSelectRun,older,remove }: RunsViewProps) {
   const history = activeRun?.state.history ?? [];
 
   return (
@@ -21,7 +55,7 @@ export function RunsView({ runs, activeRun, onSelectRun }: RunsViewProps) {
 
         {runs.length === 0 ? (
           <div style={{ color: "var(--text-muted)" }}>
-            No workflow runs yet. Start a run from the top bar or Workflow Studio panel.
+            No workflow runs yet. Choose New task to begin.
           </div>
         ) : (
           <table className="data-table">
@@ -47,11 +81,11 @@ export function RunsView({ runs, activeRun, onSelectRun }: RunsViewProps) {
                     onClick={() => onSelectRun(item.threadId)}
                     style={{
                       cursor: "pointer",
-                      background: selected ? "rgba(220, 125, 86, 0.08)" : undefined,
+                      background: selected ? "var(--accent-dim)" : undefined,
                     }}
                   >
                     <td className="tabular" style={{ fontFamily: "var(--font-mono)" }}>
-                      {item.threadId.slice(0, 8)}
+                      <button className="thread-link" type="button">{item.threadId.slice(0, 8)}</button>
                     </td>
                     <td
                       style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}
@@ -70,7 +104,7 @@ export function RunsView({ runs, activeRun, onSelectRun }: RunsViewProps) {
                     </td>
                     <td>
                       <span className={`status-chip ${item.runStatus}`}>
-                        {item.state.status ?? item.runStatus}
+                        {item.runStatus}
                       </span>
                     </td>
                   </tr>
@@ -81,6 +115,9 @@ export function RunsView({ runs, activeRun, onSelectRun }: RunsViewProps) {
         )}
       </div>
 
+      {older&&<button className="btn" onClick={older}>Load older runs</button>}
+      {activeRun&&<RunUsage key={activeRun.threadId} run={activeRun}/>}
+      {remove&&<button className="btn danger" onClick={remove}>Delete saved history</button>}
       {activeRun?.agentConfigs ? (
         <div className="stage-card">
           <div className="stage-card-header">
@@ -161,7 +198,7 @@ export function RunsView({ runs, activeRun, onSelectRun }: RunsViewProps) {
                   </td>
                   <td className="tabular">{step.iteration}</td>
                   <td>{step.status}</td>
-                  <td style={{ color: "var(--accent-coral)" }}>
+                  <td style={{ color: "var(--accent)" }}>
                     {step.decision ?? "—"}
                   </td>
                   <td className="tabular">{step.durationMs}ms</td>
@@ -183,6 +220,7 @@ interface ChecksViewProps {
 export function ChecksView({ run }: ChecksViewProps) {
   const plan = run?.state.plan ?? null;
   const verify = run?.state.verifyResult ?? null;
+  const coverage=run?.state.coverage;
   const diff = run?.state.diff ?? "";
   const outOfScope = verify?.outOfScopeFiles ?? [];
 
@@ -246,6 +284,7 @@ export function ChecksView({ run }: ChecksViewProps) {
             </div>
           ) : null}
 
+          {verify?.evidence && <EvidenceList data={verify.evidence}/>}
           {verify && verify.rawErrorTail ? (
             <div>
               <div className="field-label" style={{ marginBottom: 6 }}>
@@ -257,6 +296,19 @@ export function ChecksView({ run }: ChecksViewProps) {
         </div>
       </div>
 
+      {run&&<RunUsage key={run.threadId} run={run}/>}
+      {coverage && <div className="stage-card" data-testid="review-coverage">
+        <div className="stage-card-header"><strong>Review coverage</strong>
+          <span>{coverage.parts.filter(p=>p.result?.partId===p.id).length}/{coverage.parts.length} parts · {coverage.files.length} files</span>
+        </div>
+        {coverage.manual.map(file=><p key={file}>{file} · {verify?.evidence?.note?"Manually reviewed":"Manual review required"}</p>)}
+        {coverage.parts.map(part=><details key={part.id} className="inspect-section">
+          <summary>{part.file} · {part.kind} · offset {part.offset} · {part.result?.decision??"Pending"}</summary>
+          {part.result?.issues.map((issue,i)=><div className="hitl-error" key={i}>{issue}</div>)}
+          {part.result?.instructions && <p>{part.result.instructions}</p>}
+          <pre className="diff-viewer">{part.text}</pre>
+        </details>)}
+      </div>}
       <div className="stage-card">
         <div className="stage-card-header">
           <span className="stage-card-title">Scoped git diff (changedFiles only)</span>

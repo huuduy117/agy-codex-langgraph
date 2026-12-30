@@ -1,4 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { runSubprocess } from "./adapters/subprocess.js";
+import {Meter,report,type Metrics,type BudgetInterrupt} from "./observability/metrics.js";
+import {recordTiming} from "./observability/logger.js";
+import {readRules,RulesDecision,type RulesInterrupt} from "./nodes/projectRules.js";
+import {EpicSchema,draftEpic,expandEpic,integrated,replacement,type Membership} from "./server/epic.js";
+import {collectRepoContext} from "./nodes/agyPlannerNode.js";
+import {gitAt,taskEnv,planTree,provisionTree,validateTree,sourceDirty,cleanupTree,type TaskTree} from "./server/worktree.js";
+import { inspectRecovery, processStillRunning } from "./server/recovery.js";
+import { nextTask, workspaceKey } from "./server/runQueue.js";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import {
   createServer,
@@ -9,7 +18,8 @@ import {
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Command, MemorySaver } from "@langchain/langgraph";
+import { RunStore } from "./persistence/runStore.js";
+import { Command } from "@langchain/langgraph";
 import { z } from "zod";
 import { createAdapters, type CreateAdaptersOptions } from "./adapters/factory.js";
 import type { DryRunScenario } from "./adapters/mockAdapters.js";
@@ -24,6 +34,10 @@ import {
   type EnvConfig,
 } from "./config/env.js";
 import { createWorkflowGraph } from "./graph/workflowGraph.js";
+import {FinalDecision} from "./state/schemas.js";
+import {checkCandidate,type FinalInterrupt} from "./nodes/integration.js";
+import type {QualityInterrupt} from "./nodes/qualityGate.js";
+import {QualityDecision} from "./state/schemas.js";
 import type { HumanEscalationInterruptPayload } from "./nodes/humanEscalationNode.js";
 import type { PlanApprovalInterruptPayload } from "./nodes/humanPlanGateNode.js";
 import type { StepLogEvent, WorkflowLogger } from "./observability/logger.js";
@@ -42,9 +56,13 @@ import {
   PlanGateResumeSchema,
 } from "./state/schemas.js";
 import type { WorkflowState } from "./state/workflowState.js";
+import type { Verifier } from "./adapters/types.js";
 import { DeterministicVerifier } from "./verify/verifier.js";
 
 export type RunLifecycleStatus =
+  | "queued"
+  | "stopping"
+  | "interrupted"
   | "running"
   | "paused"
   | "done"
@@ -52,6 +70,10 @@ export type RunLifecycleStatus =
   | "stopped";
 
 export type PendingInterruptPayload =
+  | BudgetInterrupt
+  | RulesInterrupt
+  | FinalInterrupt
+  | QualityInterrupt
   | PlanApprovalInterruptPayload
   | HumanEscalationInterruptPayload;
 
@@ -72,6 +94,20 @@ export interface ResolvedRunAgentConfigs {
 }
 
 export interface RunSnapshot {
+  metrics?:Metrics;
+  graphVersion?:number;
+  epic?:Membership;
+  queueHold?:boolean;
+  installDependencies?:boolean;
+  isolate?:boolean;
+  allowDirtyBase?:boolean;
+  worktree?:TaskTree;
+  finalReview?:boolean;
+  strictGates?:boolean;
+  policyHash?: string;
+  childPid?: number;
+  queueId: string;
+  queuePaused: boolean;
   threadId: string;
   createdAt: string;
   updatedAt: string;
@@ -79,6 +115,7 @@ export interface RunSnapshot {
   repoPath: string;
   dryRun: boolean;
   dryRunScenario: DryRunScenario;
+  stepDelayMs: number;
   autoApprovePlan: boolean;
   maxIterations: number;
   codexSandbox: CodexSandboxMode;
@@ -98,6 +135,7 @@ export interface RunSnapshot {
 export interface WorkflowServerOptions {
   host?: string;
   port?: number;
+  databasePath?: string;
   envConfig?: EnvConfig;
   defaultStepDelayMs?: number;
   staticDir?: string;
@@ -118,8 +156,10 @@ export interface RunningWorkflowServer {
 }
 
 const CreateRunRequestSchema = z.object({
+  epic:EpicSchema.optional(),
   task: z.string().trim().min(1, "Task description is required."),
   repoPath: z.string().trim().optional(),
+  allowDirtyBase:z.boolean().default(false),
   dryRun: z.boolean().default(true),
   dryRunScenario: z.enum(["approve", "revise", "escalate"]).default("revise"),
   autoApprovePlan: z.boolean().default(false),
@@ -137,12 +177,23 @@ const InspectWorkspaceRequestSchema = z.object({
 
 interface RunSession {
   snapshot: RunSnapshot;
+  meter:Meter;
+  verifier:Verifier;
   graph: ReturnType<typeof createWorkflowGraph>;
   abortController: AbortController;
   sseClients: Set<ServerResponse>;
+  execution?: Promise<void>;
+  runner:SubprocessRunnerFn;
+  workers: Set<Promise<unknown>>;
 }
 
 const MAX_BODY_BYTES = 512 * 1024;
+
+function redactLog(value: string) {
+  return value
+    .replace(/(Bearer\s+)[^\s,;"']+/gi, "$1[redacted]")
+    .replace(/((?:[\w-]*(?:api[_-]?key|token|password|secret))["']?\s*[:=]\s*["']?)[^"'\s,;]+/gi, "$1[redacted]");
+}
 
 function delayWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -391,6 +442,164 @@ export async function createWorkflowServer(
   });
 
   const sessions = new Map<string, RunSession>();
+  const store = new RunStore(options.databasePath);
+  let closing = false;
+  const subscribers = new Set<ServerResponse>();
+  // Detect changed execution policy after restart without persisting CLI arguments or credentials.
+  const policyHash = createHash("sha256").update(JSON.stringify([
+    envConfig.agyMode, envConfig.agyBin, envConfig.agyExtraArgs,
+    ...(envConfig.rulePolicies?[envConfig.rulePolicies]:[]),
+    ...(envConfig.epicCheck?[envConfig.epicCheck]:[]),
+    ...(envConfig.finalReview?["final-v1"]:[]),
+    envConfig.codexMode, envConfig.codexBin, envConfig.codexExtraArgs,
+    envConfig.codexApproveForMe, envConfig.verifyTimeoutMs, envConfig.maxDiffChars, ...(envConfig.gates?[envConfig.gates]:[]),
+  ])).digest("hex");
+  const localRuns=(queueId:string)=>Array.from(sessions.values()).filter(s=>s.snapshot.queueId===queueId);
+  const queuePaused=(queue:string)=>localRuns(queue).some(s=>s.snapshot.queuePaused||s.snapshot.runStatus==="stopping");
+  function announce(run: RunSnapshot) {
+    if (!subscribers.size) return;
+    const { threadId, queueId, queuePaused, runStatus, activeNode, updatedAt } = run;
+    const message = JSON.stringify({ threadId, queueId, queuePaused, runStatus, activeNode, updatedAt, epic:run.epic, queueHold:run.queueHold });
+    for (const subscriber of subscribers) subscriber.write("data: " + message + "\n\n");
+  }
+
+  function createSession(snapshot: RunSnapshot): RunSession {
+    const { stepDelayMs, dryRun, dryRunScenario, verifyCommands, codexSandbox, agentTimeoutMs } = snapshot;
+    const agent = ({ model, effort }: ResolvedAgentSetting) => ({
+      model: model ?? undefined, effort: effort ?? undefined,
+    });
+    const workers = new Set<Promise<unknown>>();
+    const metrics=snapshot.metrics??={events:[]};
+    const group=()=>snapshot.epic?localRuns(snapshot.queueId).filter(s=>s.snapshot.epic?.version===snapshot.epic!.version).map(s=>s.meter.data):[metrics];
+    const meter=new Meter(metrics,envConfig.budget,group,()=>{if(!closing)store.save(snapshot)},Date.now,{
+     agy_planner:snapshot.agentConfigs.agyPlanner.model,codex_worker:snapshot.agentConfigs.codexWorker.model,agy_reviewer:snapshot.agentConfigs.agyReviewer.model
+    });
+    const runner: SubprocessRunnerFn = meter.runner(async request => {
+      session.abortController.signal.throwIfAborted();
+      const work = runSubprocess({
+        ...request, env:snapshot.worktree?taskEnv(snapshot.worktree,request.env):request.env, signal: request.signal ?? session.abortController.signal,
+        onSpawn(pid) {
+          snapshot.childPid = pid;
+          store.save(snapshot);
+        },
+      });
+      workers.add(work);
+      try {
+        return await work;
+      } finally {
+        workers.delete(work);
+        delete snapshot.childPid;
+        if (!closing) store.save(snapshot);
+      }
+    });
+    const rawAdapters = (options.adapterFactory ?? createAdapters)({
+      ...envConfig, agyModel: undefined, agyEffort: undefined,
+      codexModel: undefined, codexEffort: undefined,
+    }, {
+      dryRun, scenario: dryRunScenario, codexSandbox, agentTimeoutMs, runner,
+      realVerifier: dryRun ? undefined : new DeterministicVerifier({
+        gates:snapshot.strictGates?envConfig.gates:undefined,
+        verifyCommands, verifyTimeoutMs: envConfig.verifyTimeoutMs,
+        maxDiffChars: envConfig.maxDiffChars, maxErrorTailChars: envConfig.maxErrorTailChars,
+      }, runner),
+      agentConfigs: {
+        agyPlanner: agent(snapshot.agentConfigs.agyPlanner),
+        agyReviewer: agent(snapshot.agentConfigs.agyReviewer),
+        codexWorker: agent(snapshot.agentConfigs.codexWorker),
+      },
+    });
+
+    let graph:RunSession["graph"]|undefined;
+    const session: RunSession = {
+      snapshot, workers, runner,meter,verifier:rawAdapters.verifier,
+      get graph(){return graph??=buildGraph()},
+      abortController: new AbortController(),
+      sseClients: new Set(),
+    };
+
+    const wrappedAdapters = wrapAdaptersForStreaming(
+      meter.adapters(rawAdapters),
+      stepDelayMs,
+      (nodeName) => {
+        session.snapshot.activeNode = nodeName;
+        session.snapshot.updatedAt = new Date().toISOString();
+        recordNode(session, nodeName);
+        publish(session, "snapshot", session.snapshot);
+      }
+    );
+
+    const logger: WorkflowLogger = {
+      log(event) {
+        event.summary = redactLog(event.summary);
+        session.snapshot.logs.push(event);
+        session.snapshot.state.iteration = event.iteration;
+        session.snapshot.state.maxIterations = event.maxIterations;
+        session.snapshot.state.status = event.status;
+        session.snapshot.updatedAt = event.timestamp;
+        recordNode(session, event.node);
+        if (event.routeTo) {
+          const targetId =
+            event.routeTo === "END"
+              ? event.status === "DONE"
+                ? "done"
+                : "failed"
+              : event.routeTo;
+          recordEdge(session, event.node, targetId);
+        }
+        if (event.decision === "PAUSED_AT_INTERRUPT") {
+          session.snapshot.activeNode = event.node;
+        }
+        publish(session, "step", {
+          event,
+          snapshot: session.snapshot,
+        });
+      },
+    };
+
+    const buildGraph=()=>createWorkflowGraph({meter,
+      rules:!snapshot.dryRun&&envConfig.rulePolicies?{policies:envConfig.rulePolicies,source:snapshot.repoPath}:undefined,
+      epic:snapshot.epic,
+      integration:snapshot.finalReview?{paused:()=>queuePaused(snapshot.queueId),tree:()=>snapshot.worktree!,install:snapshot.installDependencies,runner,maxDiffChars:envConfig.maxDiffChars}:undefined,
+      agy: wrappedAdapters.agy,
+      agyReviewer: wrappedAdapters.agyReviewer,
+      codex: wrappedAdapters.codex,
+      verifier: wrappedAdapters.verifier,
+      checkpointer: store.saver,
+      logger,
+      maxHistoryEntries: envConfig.maxHistoryEntries,
+      repoContextCollector: snapshot.dryRun ? async () => "" : undefined,
+    });
+
+    return session;
+  }
+
+  function publish(session: RunSession, event: string, data: unknown) {
+    recordTiming(session.meter.data,session.snapshot.createdAt,session.snapshot.runStatus);
+    if (session.snapshot.runStatus === "failed" && event !== "snapshot") session.snapshot.queuePaused = true;
+    store.save(session.snapshot);
+    announce(session.snapshot);
+    broadcastSse(session, event, data);
+  }
+
+  async function finishEpic(session:RunSession){
+    const run=session.snapshot,m=run.epic!,c=run.state.integration!,tree=run.worktree!;
+    const members=localRuns(run.queueId).filter(s=>s.snapshot.epic?.version===m.version&&!s.snapshot.epic.replacedBy);
+    if(!members.every(s=>s===session||integrated(s.snapshot))||m.overall)return;
+    const sha=c.integrated!;
+    try{
+      const repoPath=path.join(c.dir,path.relative(tree.dir,tree.cwd));
+      const checks=envConfig.gates!.checks.map(({name,command})=>({name,command}));
+      if(envConfig.epicCheck)checks.push({name:"Epic",command:envConfig.epicCheck});
+      const verifier=new DeterministicVerifier({...envConfig,gates:{checks,manual:[]}},session.runner);
+      const baseline=await verifier.captureBaseline(repoPath);
+      if(baseline.headCommit!==sha||Object.keys(baseline.entries).length||await gitAt(tree.root,"rev-parse","HEAD")!==sha)throw Error("Epic candidate changed.");
+      for(const member of members)await gitAt(tree.root,"merge-base","--is-ancestor",member.snapshot.state.integration!.integrated!,sha);
+      const {verifyResult}=await verifier.verify({repoPath,baseline,iteration:1,plan:{steps:["Verify Epic"],acceptanceCriteria:["All Epic checks"],allowedFiles:m.files}});
+      if(await gitAt(tree.root,"rev-parse","HEAD")!==sha)throw Error("Target changed during Epic verification");
+      m.overall={sha,passed:verifyResult.passed,summary:verifyResult.summary};
+    }catch(error){m.overall={sha,passed:false,summary:redactLog(String(error))};}
+    if(!m.overall.passed)run.queuePaused=true;
+  }
 
   const syncGraphSnapshot = async (session: RunSession): Promise<void> => {
     const runConfig = { configurable: { thread_id: session.snapshot.threadId } };
@@ -407,31 +616,35 @@ export async function createWorkflowServer(
 
     if (session.abortController.signal.aborted) {
       session.snapshot.runStatus = "stopped";
+      session.snapshot.queuePaused = true;
       session.snapshot.activeNode = null;
+      session.snapshot.pendingInterrupt = null;
+      publish(session, "complete", session.snapshot);
       return;
     }
 
     if (pendingInterrupt) {
       session.snapshot.runStatus = "paused";
       session.snapshot.activeNode =
-        pendingInterrupt.type === "plan_approval"
+        pendingInterrupt.type==="budget"?pendingInterrupt.node:pendingInterrupt.type==="rules"?"human_plan_gate":pendingInterrupt.type==="final"?"agy_reviewer":pendingInterrupt.type==="quality"?"verify_node":pendingInterrupt.type === "plan_approval"
           ? "human_plan_gate"
           : "human_escalation";
       recordNode(session, session.snapshot.activeNode);
-      broadcastSse(session, "interrupt", session.snapshot);
+      publish(session, "interrupt", session.snapshot);
       return;
     }
 
-    session.snapshot.activeNode = null;
+    session.snapshot.activeNode = graphState.next?.[0] ?? null;
     if (values.status === "DONE") {
       recordNode(session, "done");
       recordEdge(session, "agy_reviewer", "done");
+      if(session.snapshot.epic&&values.integration?.integrated)await finishEpic(session);
       session.snapshot.runStatus = "done";
-      broadcastSse(session, "complete", session.snapshot);
+      publish(session, "complete", session.snapshot);
     } else if (values.status === "FAILED") {
       recordNode(session, "failed");
       session.snapshot.runStatus = "failed";
-      broadcastSse(session, "complete", session.snapshot);
+      publish(session, "complete", session.snapshot);
     }
   };
 
@@ -442,6 +655,8 @@ export async function createWorkflowServer(
     const runConfig = {
       configurable: { thread_id: session.snapshot.threadId },
       signal: session.abortController.signal,
+      durability: "sync" as const,
+      recursionLimit:4096,
     };
 
     try {
@@ -449,11 +664,56 @@ export async function createWorkflowServer(
       session.snapshot.pendingInterrupt = null;
       session.snapshot.errorMessage = null;
       session.snapshot.updatedAt = new Date().toISOString();
-      broadcastSse(session, "snapshot", session.snapshot);
+      publish(session, "snapshot", session.snapshot);
 
-      await session.graph.invoke(input, runConfig);
-      await syncGraphSnapshot(session);
+      if(session.snapshot.graphVersion&&session.snapshot.graphVersion!==1)throw Error("Incompatible graph version. Restore the original Studio.");
+      if (!session.snapshot.dryRun && session.snapshot.policyHash !== policyHash) {
+        throw new Error("CLI settings changed since this task was created. Review the settings and create a new task.");
+      }
+      if (await workspaceKey(session.snapshot.repoPath, session.snapshot.dryRun) !== session.snapshot.queueId) {
+        throw new Error("Workspace changed since this task was queued.");
+      }
+      const run=session.snapshot;
+      if(run.isolate){
+        if(!envConfig.worktreeHome)throw Error("Worktree configuration missing");
+        if(!run.worktree){
+          run.worktree=await planTree(run.repoPath,envConfig.worktreeHome,run.threadId,run.allowDirtyBase);
+          if(run.epic){
+            if(run.worktree.target!==run.epic.target)throw Error("Epic target changed");
+            for(const id of run.epic.depends){
+              const dependency=sessions.get(id)?.snapshot;
+              if(!integrated(dependency))throw Error("Epic dependency missing");
+              await gitAt(run.worktree.root,"merge-base","--is-ancestor",dependency!.state.integration!.integrated!,run.worktree.base);
+            }
+          }
+          store.save(run);
+          await provisionTree(run.worktree,run.installDependencies,session.runner);
+          store.save(run);
+          input={task:run.task,repoPath:run.worktree.cwd,autoApprovePlan:run.autoApprovePlan,maxIterations:run.maxIterations};
+        }else await validateTree(run.worktree);
+      }
+      runConfig.signal.throwIfAborted();
+      if(run.epic?.slots===2){
+        // Stop only between durable supersteps, never in a sibling's worker.
+        while(!closing){
+          await session.graph.invoke(input,{...runConfig,interruptAfter:"*"});
+          input=null;
+          if(closing)return;
+          await syncGraphSnapshot(session);
+          if(session.snapshot.runStatus!=="running")return;
+          if(!run.activeNode)throw Error("No resumable Epic step");
+          if(queuePaused(run.queueId)){
+            run.queueHold=true;run.runStatus="paused";
+            publish(session,"snapshot",run);return;
+          }
+        }
+      }else{
+        await session.graph.invoke(input, runConfig);
+        if (!closing) await syncGraphSnapshot(session);
+      }
     } catch (err) {
+      await Promise.allSettled(session.workers);
+      if (closing) return;
       // Best-effort sync of latest checkpointed state so prior completed steps
       // (e.g. codex_worker, verify_node, diff, iteration) remain visible in UI after a downstream crash
       try {
@@ -472,20 +732,58 @@ export async function createWorkflowServer(
 
       if (session.abortController.signal.aborted) {
         session.snapshot.runStatus = "stopped";
+        session.snapshot.queuePaused = true;
         session.snapshot.errorMessage = "Run stopped by user.";
-        broadcastSse(session, "complete", session.snapshot);
+        publish(session, "complete", session.snapshot);
         return;
       }
 
       session.snapshot.runStatus = "failed";
-      session.snapshot.errorMessage =
-        err instanceof Error ? err.message : String(err);
-      broadcastSse(session, "error", session.snapshot);
+      session.snapshot.errorMessage = redactLog(err instanceof Error ? err.message : String(err));
+      publish(session, "error", session.snapshot);
+    } finally {
+      if (!closing && session.snapshot.runStatus === "done") dispatch(session.snapshot.queueId);
     }
   };
 
+  function dispatch(queueId: string) {
+    if (closing) return;
+    const session = store.saver.db.transaction(() => {
+      const next = nextTask(sessions.values(), queueId);
+      if (next) {
+        next.snapshot.runStatus = "running";
+        next.snapshot.activeNode = "agy_planner";
+        recordNode(next, "trigger");
+        recordEdge(next, "trigger", "agy_planner");
+        store.save(next.snapshot);
+      }
+      return next;
+    })();
+    if (!session) return;
+    const { task, repoPath, autoApprovePlan, maxIterations } = session.snapshot;
+    session.execution = executeRun(session, { task, repoPath, autoApprovePlan, maxIterations });
+    if(session.snapshot.epic?.slots===2)dispatch(queueId);
+  }
+
+  for (const snapshot of store.load(true)) {
+    const session = createSession(snapshot);
+    sessions.set(snapshot.threadId, session);
+    if (["running", "paused", "interrupted", "stopping"].includes(snapshot.runStatus)) {
+      snapshot.queueHold=false;
+      snapshot.runStatus = "interrupted";
+      snapshot.pendingInterrupt = null;
+      await syncGraphSnapshot(session);
+      if (snapshot.runStatus === "interrupted") {
+        store.save(snapshot);
+      }
+    }
+  }
+
   const server = createServer((req, res) => {
     void (async () => {
+      if (req.headers.origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(req.headers.origin)) {
+        return sendJson(res, 403, {error: "Local requests only."});
+      }
       setCorsHeaders(req, res);
 
       if (req.method === "OPTIONS") {
@@ -496,10 +794,38 @@ export async function createWorkflowServer(
 
       const url = new URL(req.url ?? "/", `http://${host}:${port}`);
       const pathname = url.pathname;
+      if (closing) return sendJson(res, 503, { error: "Server closing" });
+      if (pathname.startsWith("/api/")) res.setHeader("Cache-Control", "no-store");
+      if (pathname === "/api/queues/events" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+        res.write("event: ready\ndata: {}\n\n");
+        subscribers.add(res);
+        req.on("close", () => subscribers.delete(res));
+        return;
+      }
+      const queueMatch = /^\/api\/queues\/([a-f0-9]+)\/resume$/.exec(pathname);
+      if (queueMatch && req.method === "POST") {
+        const queueId = queueMatch[1]!;
+        const owner = Array.from(sessions.values()).find(s => s.snapshot.queueId === queueId && s.snapshot.queuePaused);
+        if (owner && processStillRunning(owner.snapshot.childPid)) return sendJson(res, 409, {error: "Previous process has not exited."});
+        if (!owner) return sendJson(res, 409, { error: "Queue is not paused." });
+        owner.snapshot.queuePaused = false;
+        owner.snapshot.updatedAt = new Date().toISOString();
+        store.save(owner.snapshot);
+        announce(owner.snapshot);
+        broadcastSse(owner, "snapshot", owner.snapshot);
+        if(!queuePaused(queueId))for(const held of localRuns(queueId))if(held.snapshot.queueHold&&held.snapshot.runStatus==="paused"){
+          held.snapshot.queueHold=false;
+          held.execution=executeRun(held,null);
+        }
+        dispatch(queueId);
+        return sendJson(res, 200, { queueId });
+      }
 
       if (req.method === "GET" && pathname === "/api/health") {
         sendJson(res, 200, {
           ok: true,
+          retentionDays:envConfig.retentionDays,epics:!!envConfig.finalReview,queues: true, isolated:!!envConfig.worktreeHome,
           host,
           cwd: process.cwd(),
           defaults: {
@@ -571,11 +897,26 @@ export async function createWorkflowServer(
       }
 
       if (req.method === "GET" && pathname === "/api/runs") {
-        const list = Array.from(sessions.values())
-          .map((s) => s.snapshot)
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        sendJson(res, 200, { runs: list });
+        const query=z.object({queueId:z.string().optional(),before:z.string().datetime().optional(),limit:z.coerce.number().int().min(1).max(100).default(50),offset:z.coerce.number().int().nonnegative().default(0)}).safeParse(Object.fromEntries(url.searchParams));
+        if(!query.success)return sendJson(res,400,{error:"Invalid history page"});
+        const {queueId,before,limit,offset}=query.data;
+        const list=url.searchParams.get("active")==="1"?Array.from(sessions.values()).map(s=>s.snapshot).filter(r=>r.epic||r.queuePaused||!["done","failed","stopped"].includes(r.runStatus)):store.page(limit,offset,queueId,before);
+        sendJson(res,200,{runs:list});
         return;
+      }
+
+      if(req.method==="POST"&&pathname==="/api/epics/plan"){
+        if(!envConfig.finalReview)return sendJson(res,409,{error:"Enable final review first."});
+        const request=z.object({task:z.string().trim().min(1),repoPath:z.string().min(1)}).safeParse(await readJsonBody(req).catch(()=>null));
+        if(!request.success)return sendJson(res,400,{error:"Task and workspace required"});
+        const {task,repoPath}=request.data;
+        await workspaceKey(repoPath,false);
+        if(await sourceDirty(repoPath))return sendJson(res,409,{error:"Use a clean branch for Epic planning."});
+        const agy=(options.adapterFactory??createAdapters)(envConfig,{dryRun:false}).agy;
+        const rules=envConfig.rulePolicies?await readRules({policies:envConfig.rulePolicies,source:repoPath},{task,repoPath,plan:null}):null;
+        if(rules?.block)return sendJson(res,409,{error:rules.block});
+        const plan=await agy.plan({rules,task:"Plan a sequence of independently integrable tasks, one per step. "+task,repoPath,repoContext:await collectRepoContext(repoPath,runSubprocess,task)});
+        return sendJson(res,200,draftEpic(plan));
       }
 
       if (req.method === "POST" && pathname === "/api/runs") {
@@ -641,34 +982,19 @@ export async function createWorkflowServer(
           }
         }
 
-        const realVerifier = params.dryRun
-          ? undefined
-          : new DeterministicVerifier({
-              verifyCommands,
-              verifyTimeoutMs: envConfig.verifyTimeoutMs,
-              maxDiffChars: envConfig.maxDiffChars,
-              maxErrorTailChars: envConfig.maxErrorTailChars,
-            });
-
-        const buildAdapters = options.adapterFactory ?? createAdapters;
-        let rawAdapters;
+        let queueId: string;
         try {
-          rawAdapters = buildAdapters(envConfig, {
-            dryRun: params.dryRun,
-            scenario: params.dryRunScenario,
-            realVerifier,
-            agentConfigs: params.agentConfigs,
-            codexSandbox,
-            agentTimeoutMs,
-          });
-        } catch (err) {
-          sendJson(res, 400, {
-            error: err instanceof Error ? err.message : String(err),
-          });
-          return;
+          queueId = await workspaceKey(repoPath, params.dryRun);
+        } catch (error) {
+          return sendJson(res, 400, { error: String(error) });
         }
-
+        const isolate=!!envConfig.worktreeHome && !params.dryRun;
+        if(isolate && !params.allowDirtyBase && await sourceDirty(repoPath))return sendJson(res,409,{error:"Confirm clean HEAD. Uncommitted changes will be excluded."});
         const snapshot: RunSnapshot = {
+          graphVersion:1,finalReview:isolate&&envConfig.finalReview,
+          installDependencies:envConfig.installDependencies,isolate,allowDirtyBase:params.allowDirtyBase,
+          queueId, queuePaused: false, strictGates:!params.dryRun && !!envConfig.gates,
+          policyHash: params.dryRun ? undefined : policyHash,
           threadId,
           createdAt: now,
           updatedAt: now,
@@ -682,10 +1008,11 @@ export async function createWorkflowServer(
           agentTimeoutMs,
           verifyCommands,
           agentConfigs: resolvedAgentConfigs,
-          runStatus: "running",
-          activeNode: "agy_planner",
-          visitedNodes: ["trigger"],
-          visitedEdges: [{ source: "trigger", target: "agy_planner" }],
+          stepDelayMs,
+          runStatus: "queued",
+          activeNode: null,
+          visitedNodes: [],
+          visitedEdges: [],
           state: {
             task: params.task,
             repoPath,
@@ -700,91 +1027,108 @@ export async function createWorkflowServer(
           errorMessage: null,
         };
 
-        const session: RunSession = {
-          snapshot,
-          graph: null as unknown as ReturnType<typeof createWorkflowGraph>,
-          abortController: new AbortController(),
-          sseClients: new Set(),
-        };
-
-        const wrappedAdapters = wrapAdaptersForStreaming(
-          rawAdapters,
-          stepDelayMs,
-          (nodeName) => {
-            session.snapshot.activeNode = nodeName;
-            session.snapshot.updatedAt = new Date().toISOString();
-            recordNode(session, nodeName);
-            broadcastSse(session, "snapshot", session.snapshot);
+        if(params.epic){
+          if(!snapshot.finalReview)return sendJson(res,400,{error:"Epic requires isolated execution and final review"});
+          const target=await gitAt(repoPath,"symbolic-ref","--short","HEAD");
+          const runs=expandEpic(snapshot,params.epic,target);
+          const existing=localRuns(queueId).filter(s=>s.snapshot.epic?.id===params.epic!.id);
+          if(existing.length){
+            if(existing[0]!.snapshot.epic!.version!==runs[0]!.epic!.version)return sendJson(res,409,{error:"Epic ID already in use."});
+            return sendJson(res,200,{threads:existing.filter(s=>!s.snapshot.epic!.replacedBy).map(s=>s.snapshot.threadId)});
           }
-        );
-
-        const logger: WorkflowLogger = {
-          log(event) {
-            session.snapshot.logs.push(event);
-            session.snapshot.updatedAt = event.timestamp;
-            recordNode(session, event.node);
-            if (event.routeTo) {
-              const targetId =
-                event.routeTo === "END"
-                  ? event.status === "DONE"
-                    ? "done"
-                    : "failed"
-                  : event.routeTo;
-              recordEdge(session, event.node, targetId);
-            }
-            if (event.decision === "PAUSED_AT_INTERRUPT") {
-              session.snapshot.activeNode = event.node;
-            }
-            broadcastSse(session, "step", {
-              event,
-              snapshot: session.snapshot,
-            });
-          },
-        };
-
-        session.graph = createWorkflowGraph({
-          agy: wrappedAdapters.agy,
-          agyReviewer: wrappedAdapters.agyReviewer,
-          codex: wrappedAdapters.codex,
-          verifier: wrappedAdapters.verifier,
-          checkpointer: new MemorySaver(),
-          logger,
-          maxHistoryEntries: envConfig.maxHistoryEntries,
-          repoContextCollector: params.dryRun ? async () => "" : undefined,
-        });
-
+          const children=runs.map(createSession);
+          store.saveAll(runs);
+          for(const child of children){sessions.set(child.snapshot.threadId,child);announce(child.snapshot);}
+          dispatch(queueId);
+          return sendJson(res,201,{threads:runs.map(run=>run.threadId)});
+        }
+        let session: RunSession;
+        try {
+          session = createSession(snapshot);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+        store.save(snapshot);
         sessions.set(threadId, session);
 
-        void executeRun(session, {
-          task: params.task,
-          repoPath,
-          autoApprovePlan: params.autoApprovePlan,
-          maxIterations,
-        });
+        announce(snapshot);
+        dispatch(queueId);
 
         sendJson(res, 201, { threadId, run: session.snapshot });
         return;
       }
 
-      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(events|resume|stop|logs))?$/.exec(
+      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(events|resume|stop|logs|recovery|cleanup|replace|report|history))?$/.exec(
         pathname
       );
 
       if (runMatch) {
         const threadId = decodeURIComponent(runMatch[1]!);
         const subRoute = runMatch[2];
-        const session = sessions.get(threadId);
+        let session=sessions.get(threadId);
+        if(!session){
+          const saved=store.get(threadId);
+          if(saved){
+            if(!subRoute&&req.method==="GET")return sendJson(res,200,saved);
+            session=createSession(saved);sessions.set(threadId,session);
+          }
+        }
 
         if (!session) {
           sendJson(res, 404, { error: `Run "${threadId}" not found.` });
           return;
         }
 
+        if(subRoute==="report"&&req.method==="GET"){
+          const run=session.snapshot;
+          const records=run.epic?localRuns(run.queueId).filter(s=>s.snapshot.epic?.version===run.epic!.version).map(s=>s.meter.data):[];
+          return sendJson(res,200,{threadId:run.threadId,workspace:run.queueId,mode:run.dryRun?"simulation":"local",iterations:run.state.iteration,
+           usage:report([session.meter.data]),epic:records.length?report(records):undefined});
+        }
+        if(subRoute==="history"&&req.method==="DELETE"){
+          const confirmation=await readJsonBody(req).catch(()=>null);
+          const run=session.snapshot;
+          if((confirmation as {confirm?:string})?.confirm!==threadId)return sendJson(res,400,{error:"Confirm the thread ID"});
+          if(!sessions.has(threadId)||run.epic||run.queuePaused||run.worktree&&!run.worktree.removed||!["done","failed","stopped"].includes(run.runStatus)||processStillRunning(run.childPid)||session.workers.size||!(Date.parse(run.updatedAt)<=Date.now()-(envConfig.retentionDays??30)*86400000))return sendJson(res,409,{error:"Protected run or retention period has not elapsed."});
+          store.removeHistory(threadId);sessions.delete(threadId);
+          for(const client of session.sseClients)client.end();
+          return sendJson(res,200,{removed:true});
+        }
+        if(subRoute==="cleanup" && req.method==="POST"){
+          const run=session.snapshot;
+          if(!run.worktree||!envConfig.worktreeHome||!["done","failed","stopped"].includes(run.runStatus)||session.workers.size||processStillRunning(run.childPid))
+            return sendJson(res,409,{error:"Task is still active or not managed."});
+          try{await cleanupTree(run.worktree,envConfig.worktreeHome,run.threadId);}
+          catch(err){return sendJson(res,409,{error:String(err)});}
+          publish(session,"snapshot",run);
+          return sendJson(res,200,{removed:true});
+        }
         if (!subRoute && req.method === "GET") {
           sendJson(res, 200, session.snapshot);
           return;
         }
 
+        if(subRoute==="replace"&&req.method==="POST"){
+          const body=z.object({task:z.string().trim().min(1).max(4000)}).safeParse(await readJsonBody(req).catch(()=>null));
+          if(!body.success)return sendJson(res,400,{error:"Describe the corrected task."});
+          const run=session.snapshot;
+          if(run.policyHash!==policyHash||processStillRunning(run.childPid))return sendJson(res,409,{error:"Check previous process and execution policy."});
+          try{
+            const {next,changes}=replacement(run,body.data.task,localRuns(run.queueId).map(s=>s.snapshot));
+            const child=createSession(next);
+            store.saveAll([...changes,next]);
+            for(const change of changes){
+              const old=sessions.get(change.threadId)!;
+              Object.assign(old.snapshot,change);
+              announce(change);broadcastSse(old,"snapshot",change);
+            }
+            sessions.set(next.threadId,child);
+            announce(next);
+            dispatch(next.queueId);
+            return sendJson(res,201,{threadId:next.threadId});
+          }catch(err){return sendJson(res,409,{error:String(err)});}
+        }
         if (subRoute === "events" && req.method === "GET") {
           res.writeHead(200, {
             "Content-Type": "text/event-stream; charset=utf-8",
@@ -810,6 +1154,22 @@ export async function createWorkflowServer(
           return;
         }
 
+        if(session.snapshot.epic&&req.method==="POST"&&["resume","recovery"].includes(subRoute??"")&&queuePaused(session.snapshot.queueId))return sendJson(res,409,{error:"Resume the workspace queue first."});
+        if (subRoute === "recovery" && (req.method === "GET" || req.method === "POST")) {
+          const run = session.snapshot;
+          if (run.runStatus !== "interrupted") return sendJson(res, 409, {error: "Run is not interrupted."});
+          const body = req.method === "POST" ? z.object({token: z.string()}).safeParse(await readJsonBody(req).catch(() => null)) : null;
+          if (body && !body.success) return sendJson(res, 400, {error:"A preview token is required."});
+          const preview = await inspectRecovery(run, envConfig.maxDiffChars);
+          if (!run.dryRun && run.policyHash !== policyHash) preview.blocks.push("CLI settings changed. Restore the previous settings or start a new task.");
+          if (!body) return sendJson(res, 200, preview);
+          if (run.runStatus !== "interrupted" || preview.blocks.length || preview.token !== body.data.token) {
+            return sendJson(res, 409, {error: preview.blocks.join(" ") || "Workspace or run changed. Refresh the preview."});
+          }
+          session.execution = executeRun(session, null);
+          return sendJson(res, 202, {threadId, status:"running"});
+        }
+
         if (subRoute === "resume" && req.method === "POST") {
           if (
             session.snapshot.runStatus !== "paused" ||
@@ -821,6 +1181,7 @@ export async function createWorkflowServer(
             return;
           }
 
+          const pending = session.snapshot.pendingInterrupt;
           let body: unknown;
           try {
             body = await readJsonBody(req);
@@ -831,9 +1192,29 @@ export async function createWorkflowServer(
             return;
           }
 
-          // Pre-validate BEFORE calling Command({ resume }) so invalid input never poisons MemorySaver
+          if(session.snapshot.worktree){
+            try{await validateTree(session.snapshot.worktree);}
+            catch(err){return sendJson(res,409,{error:String(err)});}
+          }
+          if (session.snapshot.runStatus !== "paused" || session.snapshot.pendingInterrupt !== pending || (session.snapshot.epic&&queuePaused(session.snapshot.queueId))) {
+            return sendJson(res, 409, { error: "This decision has already been handled." });
+          }
           const pendingType = session.snapshot.pendingInterrupt.type;
-          const validation =
+          if(pending.type==="quality" && (body as {action?:string})?.action==="confirm" &&
+            (pending.evidence.block || (body as {version?:string}).version!==pending.version)) return sendJson(res,409,{error:"Cannot approve stale or blocked checks."});
+          if(pending.type==="final"){
+            const action=FinalDecision.safeParse(body);
+            if(!action.success||action.data.version!==pending.version)return sendJson(res,409,{error:"Stale or invalid final decision."});
+            if(action.data.action==="integrate"){
+              try{
+                const run=session.snapshot;
+                await checkCandidate(run.worktree!,run.state.integration!,run.state as WorkflowState,session.verifier);
+              }catch(err){return sendJson(res,409,{error:String(err)});}
+              if(session.snapshot.pendingInterrupt!==pending||session.snapshot.runStatus!=="paused")return sendJson(res,409,{error:"Already handled."});
+            }
+          }
+          if(pending.type==="budget"&&session.meter.blocked())return sendJson(res,409,{error:"Budget still exhausted. Update the operator budget and restart or stop this task."});
+          const validation = pendingType==="budget"?z.object({action:z.literal("recheck")}).safeParse(body):pendingType==="rules"?RulesDecision.safeParse(body):pendingType==="final"?FinalDecision.safeParse(body):pendingType==="quality"?QualityDecision.safeParse(body):
             pendingType === "plan_approval"
               ? PlanGateResumeSchema.safeParse(body)
               : EscalationResumeSchema.safeParse(body);
@@ -846,7 +1227,7 @@ export async function createWorkflowServer(
             return;
           }
 
-          void executeRun(
+          session.execution = executeRun(
             session,
             new Command({ resume: validation.data })
           );
@@ -859,19 +1240,28 @@ export async function createWorkflowServer(
         }
 
         if (subRoute === "stop" && req.method === "POST") {
+          const run = session.snapshot;
+          if (!["running", "paused", "queued", "interrupted"].includes(run.runStatus)) {
+            return sendJson(res, 409, { error: "Task is not active." });
+          }
+          const wasRunning = run.runStatus === "running";
+          const queued = run.runStatus === "queued";
+          run.runStatus = wasRunning ? "stopping" : "stopped";
+          run.queueHold=false;
+          run.queuePaused = (!queued||!!run.epic) && !wasRunning;
+          run.pendingInterrupt = null;
+          run.updatedAt = new Date().toISOString();
+          if (!wasRunning) run.activeNode = null;
+          publish(session, wasRunning ? "snapshot" : "complete", run);
           session.abortController.abort();
-          session.snapshot.runStatus = "stopped";
-          session.snapshot.activeNode = null;
-          session.snapshot.updatedAt = new Date().toISOString();
-          broadcastSse(session, "complete", session.snapshot);
-          sendJson(res, 200, { threadId, status: "stopped" });
+          sendJson(res, 200, { threadId, status: run.runStatus });
           return;
         }
 
         if (subRoute === "logs" && req.method === "DELETE") {
           session.snapshot.logs = [];
           session.snapshot.updatedAt = new Date().toISOString();
-          broadcastSse(session, "snapshot", session.snapshot);
+          publish(session, "snapshot", session.snapshot);
           sendJson(res, 200, { threadId, cleared: true });
           return;
         }
@@ -898,8 +1288,9 @@ export async function createWorkflowServer(
       server.off("error", reject);
       resolve();
     });
-  });
+  }).catch(error => { store.saver.db.close(); throw error; });
 
+  for (const id of new Set(Array.from(sessions.values(), s => s.snapshot.queueId))) dispatch(id);
   const addr = server.address() as AddressInfo;
   const boundPort = addr.port;
   const baseUrl = `http://${host}:${boundPort}`;
@@ -910,6 +1301,9 @@ export async function createWorkflowServer(
     port: boundPort,
     baseUrl,
     async close() {
+      if (closing) return;
+      closing = true;
+      for (const client of subscribers) client.end();
       for (const session of sessions.values()) {
         session.abortController.abort();
         for (const client of session.sseClients) {
@@ -922,6 +1316,9 @@ export async function createWorkflowServer(
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
       });
+      await Promise.all(Array.from(sessions.values(), s => s.execution));
+      await Promise.allSettled(Array.from(sessions.values()).flatMap(s => [...s.workers]));
+      store.saver.db.close();
     },
   };
 }
@@ -952,9 +1349,12 @@ function isDirectEntrypoint(): boolean {
 
 if (isDirectEntrypoint()) {
   loadLocalEnvFile();
-  createWorkflowServer().then(
+  createWorkflowServer({ databasePath: process.env.STUDIO_DB_PATH || undefined }).then(
     (srv) => {
       console.log(`AGY+Codex Workflow API server listening at ${srv.baseUrl}`);
+      const shutdown = () => void srv.close();
+      process.once("SIGINT", shutdown);
+      process.once("SIGTERM", shutdown);
     },
     (err) => {
       console.error("Failed to start workflow server:", err);

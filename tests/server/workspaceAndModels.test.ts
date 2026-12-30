@@ -230,3 +230,12 @@ describe("modelCatalog", () => {
     expect(fallback.codex.models.length).toBeGreaterThan(0);
   });
 });
+
+it("uses the same queue for nested folders and rejects real runs outside Git", async () => {
+  const { workspaceKey } = await import("../../src/server/runQueue.js");
+  const dir = await makeTempDir("studio-key-");
+  await expect(workspaceKey(dir,false)).rejects.toThrow(/Git worktree/);
+  await runSubprocess({command:"git",args:["init","-q"],cwd:dir});
+  await mkdir(path.join(dir,"sub"));
+  expect(await workspaceKey(dir,false)).toBe(await workspaceKey(path.join(dir,"sub"),true));
+});

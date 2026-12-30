@@ -7,7 +7,16 @@ import { Command } from "@langchain/langgraph";
 import { createAdapters } from "./adapters/factory.js";
 import type { DryRunScenario } from "./adapters/mockAdapters.js";
 import { loadEnvConfig } from "./config/env.js";
+import {runSubprocess} from "./adapters/subprocess.js";
+import type {SubprocessRunnerFn} from "./adapters/types.js";
+import { planTree,provisionTree,sourceDirty,taskEnv,type TaskTree } from "./server/worktree.js";
+import {Meter,report,type BudgetInterrupt} from "./observability/metrics.js";
+import {RulesDecision,type RulesInterrupt} from "./nodes/projectRules.js";
+import {FinalDecision} from "./state/schemas.js";
+import type {FinalInterrupt} from "./nodes/integration.js";
 import { createWorkflowGraph } from "./graph/workflowGraph.js";
+import type { QualityInterrupt } from "./nodes/qualityGate.js";
+import { QualityDecision } from "./state/schemas.js";
 import type { HumanEscalationInterruptPayload } from "./nodes/humanEscalationNode.js";
 import type { PlanApprovalInterruptPayload } from "./nodes/humanPlanGateNode.js";
 import { createLogger } from "./observability/logger.js";
@@ -176,6 +185,11 @@ async function promptPlanGate(
 ): Promise<PlanGateResume> {
   io.writeOut("\n=== HUMAN PLAN APPROVAL GATE ===");
   io.writeOut(`Task: ${payload.task}`);
+  if (payload.impact) {
+    io.writeOut("Impact analysis (reference only)");
+    for (const warning of payload.impact.warnings) io.writeOut("Warning: " + warning);
+    for (const file of payload.impact.files) io.writeOut(file.path + " — " + file.reason);
+  }
   io.writeOut("Steps:");
   payload.plan.steps.forEach((step, idx) =>
     io.writeOut(`  ${idx + 1}. ${step}`)
@@ -357,39 +371,57 @@ export async function runCli(
     const checkpointer = createCheckpointer(checkpointerConfig);
     const logger = createLogger(envConfig.logFormat, (line) => io.writeOut(line));
 
+    let tree:TaskTree|undefined;
+    const meter=new Meter({events:[]},envConfig.budget);
+    const runner:SubprocessRunnerFn=meter.runner(request=>runSubprocess({...request,env:tree?taskEnv(tree,request.env):request.env}));
     const realVerifier = cliOpts.dryRun
       ? undefined
       : new DeterministicVerifier({
+          gates:envConfig.gates,
           verifyCommands: envConfig.verifyCommands,
           verifyTimeoutMs: envConfig.verifyTimeoutMs,
           maxDiffChars: envConfig.maxDiffChars,
           maxErrorTailChars: envConfig.maxErrorTailChars,
-        });
+        },runner);
 
-    const adapters = createAdapters(envConfig, {
+    const adapters = meter.adapters(createAdapters(envConfig, {
       dryRun: cliOpts.dryRun,
       scenario: cliOpts.dryRunScenario,
       realVerifier,
-    });
+      runner,
+    }));
 
-    const graph = createWorkflowGraph({
+    const graph = createWorkflowGraph({meter,
+      rules:!cliOpts.dryRun&&envConfig.rulePolicies?{policies:envConfig.rulePolicies,source:cliOpts.repo}:undefined,
+      integration:envConfig.finalReview&&!cliOpts.dryRun?{tree:()=>tree!,install:envConfig.installDependencies,runner,maxDiffChars:envConfig.maxDiffChars}:undefined,
+      agyReviewer:adapters.agyReviewer,
       agy: adapters.agy,
       codex: adapters.codex,
       verifier: adapters.verifier,
       checkpointer,
       logger,
       maxHistoryEntries: envConfig.maxHistoryEntries,
+      repoContextCollector: cliOpts.dryRun && cliOpts.autoApprove ? async () => "" : undefined,
     });
 
-    const runConfig = { configurable: { thread_id: threadId } };
+    const runConfig = { durability:"sync" as const,recursionLimit:4096, configurable: { thread_id: threadId } };
     io.writeOut(
       `Starting workflow (thread=${threadId}, dryRun=${cliOpts.dryRun}, autoApprove=${cliOpts.autoApprove}, maxIterations=${maxIterations})`
     );
 
+    let repoPath=cliOpts.repo;
+    if(envConfig.worktreeHome&&!cliOpts.dryRun){
+      const dirty=await sourceDirty(repoPath);
+      if(dirty&&(await io.ask("Uncommitted files will be excluded. Run from HEAD? [yes/no] ")).trim()!=="yes")return 1;
+      tree=await planTree(repoPath,envConfig.worktreeHome,threadId,dirty);
+      io.writeOut("Creating "+tree.branch+" from "+tree.base+" in "+tree.dir);
+      await provisionTree(tree,envConfig.installDependencies);
+      repoPath=tree.cwd;
+    }
     let result = await graph.invoke(
       {
         task,
-        repoPath: cliOpts.repo,
+        repoPath,
         autoApprovePlan: cliOpts.autoApprove,
         maxIterations,
       },
@@ -407,11 +439,45 @@ export async function runCli(
       }
 
       const value = pendingInterrupt.value as
+        | BudgetInterrupt
+        | RulesInterrupt
+        | FinalInterrupt
+        | QualityInterrupt
         | PlanApprovalInterruptPayload
         | HumanEscalationInterruptPayload;
 
-      let resumePayload: PlanGateResume | EscalationResume;
-      if (value?.type === "plan_approval") {
+      let resumePayload: ReturnType<typeof RulesDecision.parse> | ReturnType<typeof FinalDecision.parse> | PlanGateResume | EscalationResume | ReturnType<typeof QualityDecision.parse>;
+      for(const doc of result.rules?.sources??[])io.writeOut(doc.path+" · "+doc.scope+" @ "+doc.blob);
+      if(value?.type==="budget"){io.writeErr(value.reason+". Review your configured budget before continuing.");return 1;}
+      if(value?.type==="rules"){
+        io.writeErr(value.reason);
+        const answer=await io.ask("Fix the sources, then reload / abort: ");
+        resumePayload={action:answer.trim()==="reload"?"reload":"abort"};
+      }else if(value?.type==="final"){
+        const candidate=result.integration!;
+        io.writeOut(JSON.stringify({criteria:result.plan?.acceptanceCriteria,review:result.review,...candidate,diff:undefined},null,2));
+        io.writeOut(candidate.diff);
+        while(true){
+          const action=(await io.ask(value.block?"Blocked. recheck / revise / reject: ":"integrate / recheck / revise / reject: ")).trim();
+          if(action==="integrate"&&value.block){io.writeErr("Cannot integrate blocked checks.");continue;}
+          const choice=FinalDecision.safeParse({action,version:value.version,note:action==="revise"?await io.ask("Changes: "):undefined});
+          if(choice.success){resumePayload=choice.data;break;}
+          io.writeErr("Enter a valid decision.");
+        }
+      }else if(value?.type==="quality"){
+        io.writeOut(JSON.stringify(value.evidence,null,2));
+        while (true) {
+          const action=(await io.ask(value.evidence.block ? "recheck / abort: " : "confirm / recheck / abort: ")).trim();
+          if(action==="confirm" && value.evidence.block) {
+            io.writeErr("Cannot approve blocked checks.");
+            continue;
+          }
+          const choice=QualityDecision.safeParse({action,version:value.version,
+            note:action==="confirm"?await io.ask("Evidence: "):undefined});
+          if(choice.success){resumePayload=choice.data;break;}
+          io.writeErr("Please enter a valid decision and non-empty evidence.");
+        }
+      } else if (value?.type === "plan_approval") {
         resumePayload = await promptPlanGate(value, io);
       } else if (value?.type === "human_escalation") {
         resumePayload = await promptEscalationGate(value, io);
@@ -424,6 +490,11 @@ export async function runCli(
       result = await graph.invoke(new Command({ resume: resumePayload }), runConfig);
     }
 
+    io.writeOut("Usage "+JSON.stringify(report([meter.data])));
+    if(result.coverage) for(const part of result.coverage.parts) {
+      io.writeOut(`${part.file} · ${part.kind} @ ${part.offset} · ${part.result?.partId===part.id?part.result.decision:"Missing review"}`);
+    }
+    if(result.verifyResult?.evidence) io.writeOut(JSON.stringify(result.verifyResult.evidence,null,2));
     io.writeOut(
       `\nWorkflow finished: status=${result.status} iteration=${result.iteration}/${result.maxIterations} thread=${threadId} steps=${result.history.length}`
     );

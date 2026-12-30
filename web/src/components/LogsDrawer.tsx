@@ -75,7 +75,7 @@ export function LogsDrawer({
       </div>
 
       {expanded ? (
-        <div className="logs-body">
+        <div className="logs-body" tabIndex={0} aria-label="Log entries">
           {logs.length === 0 ? (
             <div style={{ color: "var(--text-muted)", padding: "8px 6px" }}>
               No super-step events recorded yet. Run a flow to stream structured logs here.
@@ -93,7 +93,7 @@ export function LogsDrawer({
                 <span className="log-iter tabular">
                   {entry.iteration}/{entry.maxIterations}
                 </span>
-                <span className="log-decision">
+                <span className="log-decision" title={entry.decision ?? entry.status}>
                   {entry.decision ?? entry.status}
                 </span>
                 <span className="log-summary" title={entry.summary}>

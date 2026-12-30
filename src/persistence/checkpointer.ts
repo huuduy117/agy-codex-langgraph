@@ -1,3 +1,4 @@
+import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
 import { MemorySaver } from "@langchain/langgraph";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 
@@ -23,9 +24,7 @@ export function createCheckpointer(
     if (customDrivers.sqlite) {
       return customDrivers.sqlite(config.connectionString);
     }
-    throw new Error(
-      `SQLite checkpointer driver is not bundled in v1. Install "@langchain/langgraph-checkpoint-sqlite" and pass customDrivers.sqlite to createCheckpointer().`
-    );
+    return SqliteSaver.fromConnString(config.connectionString);
   }
 
   if (customDrivers.postgres) {

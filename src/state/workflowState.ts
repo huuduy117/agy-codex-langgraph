@@ -1,3 +1,4 @@
+import type { Impact } from "../nodes/context.js";
 import { Annotation } from "@langchain/langgraph";
 import type {
   CodexExecution,
@@ -28,11 +29,19 @@ export function createWorkflowState(maxHistoryEntries = 20) {
       reducer: replaceValue,
       default: () => false,
     }),
+    rules:Annotation<import("../nodes/projectRules.js").ProjectRules|null>({reducer:replaceValue,default:()=>null}),
+    integration: Annotation<import("../nodes/integration.js").Candidate|null>({reducer:replaceValue,default:()=>null}),
+    coverage: Annotation<import("../verify/coverage.js").Coverage | null>({reducer: replaceValue, default:()=>null}),
+    impact: Annotation<Impact | null>({ reducer: replaceValue, default: () => null }),
     plan: Annotation<Plan | null>({
       reducer: replaceValue,
       default: () => null,
     }),
     codexResult: Annotation<CodexExecution | null>({
+      reducer: replaceValue,
+      default: () => null,
+    }),
+    iterationBaseline: Annotation<WorkspaceSnapshot | null>({
       reducer: replaceValue,
       default: () => null,
     }),

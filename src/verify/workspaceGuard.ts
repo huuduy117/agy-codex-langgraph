@@ -19,6 +19,7 @@ export interface ParsedGitStatusEntry {
 }
 
 export interface WorkspaceGuardInspection {
+  current: WorkspaceSnapshot;
   worktreeRoot: string;
   changedFiles: string[];
   outOfScopeFiles: string[];
@@ -132,7 +133,7 @@ async function hashWorkingFile(
 
 function entriesEqual(a: WorkspaceFileEntry, b: WorkspaceFileEntry): boolean {
   return (
-    a.statusCode === b.statusCode &&
+    a.statusCode === b.statusCode && a.origPath === b.origPath &&
     a.exists === b.exists &&
     a.workingSha256 === b.workingSha256 &&
     a.stagedBlobHash === b.stagedBlobHash
@@ -157,6 +158,7 @@ export class WorkspaceGuard {
       timeoutMs: this.gitTimeoutMs,
     });
 
+    if(Buffer.byteLength(res.stdout)>=2*1024*1024)throw Error("Git inventory incomplete. Split the workspace before verification.");
     if (!allowFailure && (res.timedOut || res.aborted || res.exitCode !== 0)) {
       throw new SubprocessExecutionError(
         `git ${args.join(" ")} failed (exit=${String(res.exitCode)}): ${res.stderr.trim() || res.stdout.trim()}`,
@@ -205,15 +207,19 @@ export class WorkspaceGuard {
     ]);
     const statusEntries = parseGitStatusPorcelainZ(statusRes.stdout);
 
-    const lsFilesRes = await this.runGit(
-      worktreeRoot,
-      ["ls-files", "-s", "-z"],
-      true
-    );
-    const stagedHashes =
-      lsFilesRes.exitCode === 0
-        ? parseGitLsFilesStagedZ(lsFilesRes.stdout)
-        : new Map<string, string>();
+    const stagedHashes = new Map<string, string>();
+    const paths = statusEntries.filter(e=>e.statusCode!=="??").flatMap(e => e.origPath ? [e.path,e.origPath] : [e.path]);
+    for (let i = 0; i < paths.length;) {
+      const batch: string[] = [];
+      let length = 0;
+      while (i < paths.length && batch.length < 50 && length < 16000) {
+        const file = paths[i++]!;
+        batch.push(file);
+        length += file.length + 3;
+      }
+      const result = await this.runGit(worktreeRoot, ["--literal-pathspecs","ls-files","-s","-z","--",...batch]);
+      for (const [name, hash] of parseGitLsFilesStagedZ(result.stdout)) stagedHashes.set(name,hash);
+    }
 
     const entries: Record<string, WorkspaceFileEntry> = {};
 
@@ -233,6 +239,7 @@ export class WorkspaceGuard {
     for (const item of statusEntries) {
       await recordPath(item.path, item.statusCode);
       if (item.origPath) {
+        entries[item.path]!.origPath = item.origPath;
         await recordPath(item.origPath, `${item.statusCode}:orig`);
       }
     }
@@ -288,6 +295,7 @@ export class WorkspaceGuard {
 
     return {
       worktreeRoot,
+      current,
       changedFiles,
       outOfScopeFiles,
       untrackedChangedFiles: untrackedChangedFiles.sort(),

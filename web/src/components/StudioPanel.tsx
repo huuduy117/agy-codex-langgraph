@@ -1,5 +1,10 @@
+import { EvidenceList } from "./RunsAndChecksViews";
+import type { Evidence } from "../types";
+import { createPortal } from "react-dom";
 import {
   ArrowRight,
+  Maximize2,
+  Minimize2,
   ArrowUp,
   CheckCircle2,
   ChevronDown,
@@ -8,12 +13,13 @@ import {
   Cpu,
   FolderGit2,
   FolderOpen,
-  Info,
+  XCircle,
   Loader2,
+  RotateCw,
   Sparkles,
 } from "lucide-react";
-import { useEffect, useState } from "react";
-import { ApiRequestError } from "../api";
+import { useState } from "react";
+import { removeTaskTree, ApiRequestError, inspectRecovery, confirmRecovery, type RecoveryPreview } from "../api";
 import type {
   AgentConfigsDraft,
   AgentKey,
@@ -37,6 +43,9 @@ import {
 } from "./AgentConfigControls";
 
 interface StudioPanelProps {
+  composer: HTMLDivElement;
+  onStopRun: () => Promise<void>;
+  onNewTask: () => void;
   health: HealthInfo | null;
   run: RunSnapshot | null;
   studioTab: StudioTab;
@@ -57,6 +66,8 @@ interface StudioPanelProps {
   onOpenFolderBrowser: () => void;
   onLaunchRun: () => Promise<void>;
   onResumeRun: (payload: Record<string, unknown>) => Promise<void>;
+  details: boolean;
+  onToggleDetails: () => void;
   onCollapse: () => void;
 }
 
@@ -126,10 +137,82 @@ const NODE_META: Record<
   },
 };
 
+function TaskTreeInfo({run}:{run:RunSnapshot}){
+ const tree=run.worktree!;
+ const [message,setMessage]=useState("");
+ async function remove(){
+   if(!window.confirm("Remove this clean worktree only? The branch will be retained. "+tree.dir))return;
+   try{await removeTaskTree(run.threadId);setMessage("");}catch(e){setMessage(String(e))}
+ }
+ return <details className="inspect-section" data-testid="task-tree">
+   <summary>Worktree · {tree.branch} {tree.removed?"(removed)":""}</summary>
+   <p>{tree.cwd}</p>
+   <p>From {tree.target} · {tree.base.slice(0,12)} · {tree.bytes===undefined?"Preparing":tree.bytes.toLocaleString()+" bytes at checkout"}</p>
+   {!tree.removed && ["done","stopped","failed"].includes(run.runStatus) && <button className="btn" onClick={remove}>Remove clean worktree</button>}
+   {message && <div role="alert">{message}</div>}
+ </details>
+}
+
+function FinalCard({run,submit}:{run:RunSnapshot;submit:StudioPanelProps["onResumeRun"]}){
+  const c=run.state.integration!;
+  const [note,setNote]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  async function send(action:string){
+    setBusy(true);
+    try{await submit({action,version:c.version,note});}
+    catch(err){setError(String(err));}
+    finally{setBusy(false);}
+  }
+  return <div className="hitl-card" data-testid="final-card">
+    <strong>Final approval · {c.target}</strong>
+    <div className="decision-body">
+      <p>Local fast-forward · {c.base.slice(0,10)} → {c.sha.slice(0,10)}</p>
+      {c.block && <div className="hitl-error" role="alert">{c.block}</div>}
+      {c.diff && <pre className="code-block">{c.diff}</pre>}
+      {c.checks?.evidence && <EvidenceList data={c.checks.evidence}/>}
+      <p>{(c.review??run.state.review)?.instructions}</p>
+      <details><summary>Candidate details</summary><p>{c.base} → {c.sha}</p><p>{c.dir}</p></details>
+      <textarea aria-label="Requested changes" placeholder="Describe any changes to request" className="field-textarea" value={note} maxLength={4000} onChange={e=>setNote(e.target.value)}/>
+    </div>
+    {error&&<div className="hitl-error" role="alert">{error}</div>}
+    <div className="hitl-actions">
+      <button className="btn btn-coral" disabled={busy||!!c.block||!!error} onClick={()=>void send("integrate")}>Integrate locally</button>
+      <button className="btn" disabled={busy} onClick={()=>void send("recheck")}>Recheck</button>
+      <button className="btn" disabled={busy||!note.trim()} onClick={()=>void send("revise")}>Request changes</button>
+      <button className="btn danger" disabled={busy} onClick={()=>void send("reject")}>Reject</button>
+    </div>
+  </div>
+}
+
+function QualityCard({data,submit}:{data:Evidence;submit:(payload:Record<string,unknown>)=>Promise<void>}){
+ const [note,setNote]=useState("");
+ const [busy,setBusy]=useState(false);
+ const [error,setError]=useState("");
+ async function send(action:string){
+   setBusy(true);
+   try{await submit({action,version:data.version,note});}
+   catch(e){setError(String(e));} finally{setBusy(false);}
+ }
+ return <div className="hitl-card">
+   <strong>{data.block?"Verification blocked":"Manual acceptance"}</strong>
+   <div className="decision-body"><EvidenceList data={data}/></div>
+   {!data.block && <textarea aria-label="Manual evidence" className="field-textarea" value={note} maxLength={4000} placeholder="Describe the checks you performed" onChange={e=>setNote(e.target.value)}/>}
+   {error && <div role="alert">{error}</div>}
+   <div className="hitl-actions">
+     {!data.block && <button className="btn btn-coral" disabled={busy||!note.trim()} onClick={()=>void send("confirm")}>Confirm checks</button>}
+     <button className="btn" disabled={busy} onClick={()=>void send("recheck")}>Run checks again</button>
+     <button className="btn" disabled={busy} onClick={()=>void send("abort")}>Abort</button>
+   </div>
+ </div>
+}
+
 function PlanApprovalCard({
-  payload,
+  payload, details, onToggleDetails,
   onSubmit,
 }: {
+  details: boolean;
+  onToggleDetails: () => void;
   payload: PlanApprovalInterrupt;
   onSubmit: (resume: Record<string, unknown>) => Promise<void>;
 }) {
@@ -141,14 +224,6 @@ function PlanApprovalCard({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setFilesText(payload.plan.allowedFiles.join("\n"));
-    setStepsText(payload.plan.steps.join("\n"));
-    setCriteriaText(payload.plan.acceptanceCriteria.join("\n"));
-    setEditing(false);
-    setError(null);
-  }, [payload]);
 
   const send = async (body: Record<string, unknown>) => {
     setBusy(true);
@@ -168,7 +243,7 @@ function PlanApprovalCard({
 
   const splitLines = (raw: string) =>
     raw
-      .split(/\r?\n|,/)
+      .split(/\r?\n/)
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
 
@@ -176,12 +251,20 @@ function PlanApprovalCard({
     <div className="hitl-card" data-testid="hitl-plan-card">
       <div className="hitl-header">
         <span className="hitl-title">
-          <CircleAlert size={15} strokeWidth={1.7} color="#DC7D56" />
-          Human Plan Gate
+          <CircleAlert size={15} strokeWidth={1.7} color="var(--accent)" />
+          Plan approval
         </span>
-        <span className="tag-pill coral">interrupt()</span>
+        <button className="btn" onClick={onToggleDetails}>{details ? "Show less" : "View plan"}</button>
       </div>
 
+      <span>{payload.plan.steps.length} steps · {payload.plan.allowedFiles.length} allowed files</span>
+      {payload.impact?.requiresReview && <div role="alert" className="hitl-error">Review incomplete impact analysis before approving.</div>}
+      {(details || editing) && <div className="decision-body">
+      {payload.impact && <div className="field-group" data-testid="plan-impact">
+        <span className="field-label">Impact analysis · reference only</span>
+        {payload.impact.warnings.map(w => <span key={w} className="hitl-error">{w}</span>)}
+        {payload.impact.files.map(file => <div key={file.path}><code>{file.path}</code> · {file.reason}</div>)}
+      </div>}
       {!editing ? (
         <>
           <div className="field-group">
@@ -270,6 +353,7 @@ function PlanApprovalCard({
           </div>
         </>
       )}
+      </div>}
 
       {error ? <div className="hitl-error">{error}</div> : null}
 
@@ -288,7 +372,7 @@ function PlanApprovalCard({
               type="button"
               className="btn"
               disabled={busy}
-              onClick={() => setEditing(true)}
+              onClick={() => { setEditing(true); if (!details) onToggleDetails(); }}
             >
               Edit plan
             </button>
@@ -340,16 +424,21 @@ function PlanApprovalCard({
   );
 }
 
+const defaultGuidance = { instructions: "", extraIterations: 1, addFiles: "" };
+
 function EscalationCard({
-  payload,
+  payload, details, onToggleDetails, composer, draft, update,
   onSubmit,
 }: {
+  details: boolean;
+  onToggleDetails: () => void;
+  composer: HTMLDivElement;
+  draft: typeof defaultGuidance;
+  update: (patch: Partial<typeof defaultGuidance>) => void;
   payload: HumanEscalationInterrupt;
   onSubmit: (resume: Record<string, unknown>) => Promise<void>;
 }) {
-  const [instructions, setInstructions] = useState("");
-  const [extraIterations, setExtraIterations] = useState(1);
-  const [addFiles, setAddFiles] = useState("");
+  const { instructions, extraIterations, addFiles } = draft;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -370,6 +459,7 @@ function EscalationCard({
   };
 
   const handleContinue = () => {
+    if (!instructions.trim()) { setError("Enter guidance before continuing."); return; }
     const parsedAddFiles = addFiles
       .split(/\r?\n|,/)
       .map((s) => s.trim())
@@ -386,34 +476,45 @@ function EscalationCard({
     <div className="hitl-card" data-testid="hitl-escalation-card">
       <div className="hitl-header">
         <span className="hitl-title">
-          <CircleAlert size={15} strokeWidth={1.7} color="#DC7D56" />
-          Human Escalation
+          <CircleAlert size={15} strokeWidth={1.7} color="var(--accent)" />
+          {payload.review?.decision === "BLOCKED" ? "Review blocked" : "Iteration limit reached"}
         </span>
-        <span className="tag-pill coral tabular">
-          iter {payload.iteration}/{payload.maxIterations}
-        </span>
+        <span className="tag-pill tabular">{payload.iteration}/{payload.maxIterations}</span>
       </div>
-
-      <div style={{ color: "var(--text-secondary)", fontSize: 12 }}>
-        {payload.reason}
-      </div>
-
-      {payload.review && payload.review.issues.length > 0 ? (
-        <ul
-          style={{
-            margin: 0,
-            paddingLeft: 18,
-            color: "#e4958c",
-            fontSize: 12,
-            lineHeight: 1.45,
-          }}
+      <div className="decision-summary">{payload.review?.issues[0] || payload.reason}</div>
+      {details && <div className="decision-body">
+        <strong>{payload.reason}</strong>
+        <label className="field-label" htmlFor="review-guidance">Guidance</label>
+        <textarea id="review-guidance" className="field-textarea" value={instructions} onChange={e => update({instructions:e.target.value})}/>
+        <ul>{payload.review?.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>
+        <p>{payload.review?.instructions}</p>
+        <strong>Verification</strong>
+        <pre className="code-block">{payload.verifyResult?.summary}{"\n"}{payload.verifyResult?.rawErrorTail}</pre>
+      </div>}
+      {error && <div className="hitl-error" role="alert">{error}</div>}
+      <div className="hitl-actions">
+      {payload.review?.decision === "REVISE" && payload.iteration >= payload.maxIterations && (
+        <button
+          type="button"
+          className="btn btn-coral"
+          disabled={busy}
+          onClick={() =>
+            void send({
+              action: "continue",
+              instructions: "Fix the remaining issues using the latest review feedback.",
+              extraIterations: 1,
+            })
+          }
         >
-          {payload.review.issues.map((issue, idx) => (
-            <li key={idx}>{issue}</li>
-          ))}
-        </ul>
-      ) : null}
+          <RotateCw size={14} />
+          Retry +1 iter
+        </button>
+      )}
 
+        <button className="btn" onClick={onToggleDetails}>{details ? "Show less" : "View review"}</button>
+        <button type="button" className="btn danger" disabled={busy} onClick={() => void send({ action: "abort", reason: "Aborted via UI" })}>Abort</button>
+      </div>
+      {createPortal(<form className="composer-dock guidance" onSubmit={e => { e.preventDefault(); void handleContinue(); }}>
       <div className="field-group">
         <label className="field-label" htmlFor="escalation-instructions">
           Guidance for next Codex iteration
@@ -423,7 +524,7 @@ function EscalationCard({
           className="field-textarea"
           placeholder="Explain how Codex should resolve the blocking issue"
           value={instructions}
-          onChange={(e) => setInstructions(e.target.value)}
+          onChange={(e) => update({instructions:e.target.value})}
         />
       </div>
 
@@ -440,7 +541,7 @@ function EscalationCard({
             className="field-input tabular"
             value={extraIterations}
             onChange={(e) =>
-              setExtraIterations(Math.max(1, Number(e.target.value) || 1))
+              update({extraIterations:Math.max(1, Number(e.target.value) || 1)})
             }
           />
         </div>
@@ -454,38 +555,62 @@ function EscalationCard({
             className="field-input"
             placeholder="src/helper.ts, tests/helper.test.ts"
             value={addFiles}
-            onChange={(e) => setAddFiles(e.target.value)}
+            onChange={(e) => update({addFiles:e.target.value})}
           />
         </div>
       </div>
 
-      {error ? <div className="hitl-error">{error}</div> : null}
-
-      <div className="hitl-actions">
-        <button
-          type="button"
-          className="btn btn-coral"
-          disabled={busy}
-          onClick={handleContinue}
-        >
-          Continue workflow
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={busy}
-          onClick={() =>
-            void send({ action: "abort", reason: "Aborted via UI" })
-          }
-        >
-          Abort (FAILED)
-        </button>
-      </div>
+      <button type="submit" className="btn btn-coral" disabled={busy}>Continue</button>
+      </form>, composer)}
     </div>
   );
 }
 
+function RecoveryCard({ run, onStopRun, details, onToggleDetails }: Pick<StudioPanelProps, "onStopRun" | "details" | "onToggleDetails"> & {run: RunSnapshot}) {
+  const [preview, setPreview] = useState<RecoveryPreview>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function review(confirm: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (confirm && preview) {
+        await confirmRecovery(run.threadId, preview.token);
+        if (details) onToggleDetails();
+      } else {
+        if (!details) onToggleDetails();
+        setPreview(await inspectRecovery(run.threadId));
+      }
+    } catch (err) {
+      setPreview(undefined);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="hitl-card">
+    <strong>Workflow interrupted · {run.activeNode ?? "Checkpoint unavailable"}</strong>
+    <span>Resume can repeat changes from the interrupted step.</span>
+    {details && preview && <div className="decision-body">
+      <strong>{preview.files.length} changed files since the first workspace check</strong>
+      {preview.files.map(file => <span key={file}>{file} {preview.untracked.includes(file) && "(untracked)"}</span>)}
+      {preview.iterationFiles.length > 0 && <span>Changed this iteration: {preview.iterationFiles.join(", ")}</span>}
+      <span>Diff against Git HEAD. Pre-existing edits may be included. Files outside the plan are omitted.</span>
+      <pre className="code-block">{preview.diff || "No diff available"}</pre>
+    </div>}
+    {preview?.blocks.map(block => <div key={block} className="hitl-error">{block}</div>)}
+    {error && <div role="alert" className="hitl-error">{error}</div>}
+    <div className="hitl-actions">
+      <button className="btn" disabled={busy} onClick={() => void review(false)}>{preview ? "Refresh changes" : "View changes"}</button>
+      {preview && details && <button className="btn btn-coral" disabled={busy || !!preview.blocks.length} onClick={() => void review(true)}>Resume from checkpoint</button>}
+      <button className="btn danger" onClick={onStopRun} disabled={busy}>Abort</button>
+    </div>
+  </div>;
+}
+
 export function StudioPanel({
+  composer, onStopRun, onNewTask,
   health,
   run,
   studioTab,
@@ -506,8 +631,12 @@ export function StudioPanel({
   onOpenFolderBrowser,
   onLaunchRun,
   onResumeRun,
+  details,
+  onToggleDetails,
   onCollapse,
 }: StudioPanelProps) {
+  const [guidance, setGuidance] = useState<Record<string, typeof defaultGuidance>>({});
+  const guidanceKey = run?.threadId + ":" + run?.state.iteration;
   const [traceOpen, setTraceOpen] = useState(true);
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
@@ -520,6 +649,7 @@ export function StudioPanel({
   );
 
   const handleSubmit = async () => {
+    if (launching) return;
     if (!draftConfig.task.trim()) {
       setLaunchError("Enter a task description before starting the workflow.");
       return;
@@ -559,7 +689,11 @@ export function StudioPanel({
       return run.state.verifyResult ?? null;
     }
     if (inspectId.startsWith("agy_reviewer") || inspectId === "human_escalation") {
-      return run.state.review ?? null;
+      const coverage=run.state.coverage;
+      if(!coverage)return run.state.review ?? null;
+      const reviewed=coverage.parts.filter(p=>p.result?.partId===p.id).length;
+      return {review:run.state.review, coverage:reviewed+"/"+coverage.parts.length,
+        manualFiles:coverage.manual, issues:coverage.parts.filter(p=>p.result?.decision!=="APPROVE").map(({file,offset,result})=>({file,offset,result}))};
     }
     return {
       status: run.state.status ?? run.runStatus,
@@ -576,12 +710,15 @@ export function StudioPanel({
     <aside className="studio-panel" aria-label="Workflow Studio">
       <div className="studio-header">
         <div className="studio-brand">
-          <Sparkles size={15} strokeWidth={1.8} color="#DC7D56" />
-          <span className="studio-brand-title">Workflow Studio</span>
-          <span className="studio-beta-tag">LangGraph</span>
+          <Sparkles size={15} strokeWidth={1.8} color="var(--accent)" />
+          <span className="studio-brand-title">Execution</span>
+
         </div>
 
         <div className="studio-header-right">
+          <button className="btn btn-ghost-icon" aria-label={details ? "Shrink details" : "Expand details"} aria-expanded={details} onClick={onToggleDetails}>
+            {details ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}
+          </button>
           <div className="mode-toggle" role="tablist" aria-label="Studio panel view">
             <button
               type="button"
@@ -599,7 +736,7 @@ export function StudioPanel({
               className={`mode-toggle-btn ${studioTab === "run" ? "active" : ""}`}
               onClick={() => onChangeStudioTab("run")}
             >
-              Run
+              Activity
             </button>
           </div>
           <button
@@ -614,19 +751,67 @@ export function StudioPanel({
         </div>
       </div>
 
-      <div className="studio-thread">
+      {run?.runStatus === "interrupted" && <RecoveryCard key={"recovery-" + run.threadId} run={run}
+        details={details} onToggleDetails={onToggleDetails} onStopRun={onStopRun}/>}
+      {run?.pendingInterrupt?.type==="budget"&&<div className="hitl-card">
+        <strong>Budget reached · {run.pendingInterrupt.node}</strong>
+        <div role="alert">{run.pendingInterrupt.reason}</div>
+        <p>Review the operator budget and restart Studio before resuming.</p>
+        <div className="hitl-actions">
+          <button className="btn" onClick={()=>void onResumeRun({action:"recheck"}).catch(error=>window.alert(String(error)))}>Recheck budget</button>
+          <button className="btn danger" onClick={onStopRun}>Stop run</button>
+        </div>
+      </div>}
+      {run?.pendingInterrupt?.type==="rules"&&<div className="hitl-card">
+        <strong>Project rules blocked</strong>
+        <div className="decision-body hitl-error" role="alert">{run.pendingInterrupt.reason}</div>
+        <div className="hitl-actions">
+          <button className="btn btn-coral" onClick={()=>void onResumeRun({action:"reload"})}>Reload rules</button>
+          <button className="btn" onClick={()=>void onResumeRun({action:"abort"})}>Abort</button>
+        </div>
+      </div>}
+      {run?.queueHold&&<div className="hitl-card">Saved at checkpoint · waiting for Resume queue</div>}
+      {run?.runStatus === "paused" && run.pendingInterrupt?.type === "final" && run.state.integration &&
+        <FinalCard key={run.threadId+run.pendingInterrupt.version} run={run} submit={onResumeRun}/>}
+      {run?.runStatus === "paused" && run.pendingInterrupt?.type === "quality" &&
+        <QualityCard key={run.threadId+run.pendingInterrupt.version} data={run.pendingInterrupt.evidence} submit={onResumeRun}/>}
+      {run?.runStatus === "paused" && run.pendingInterrupt?.type === "plan_approval" &&
+        <PlanApprovalCard key={"plan-" + run.threadId} payload={run.pendingInterrupt} onSubmit={onResumeRun} details={details} onToggleDetails={onToggleDetails}/>}
+      {run?.runStatus === "paused" && run.pendingInterrupt?.type === "human_escalation" &&
+        <EscalationCard key={guidanceKey}
+          draft={guidance[guidanceKey] ?? defaultGuidance}
+          update={patch => setGuidance(prev => ({...prev, [guidanceKey]: {...(prev[guidanceKey] ?? defaultGuidance), ...patch}}))} payload={run.pendingInterrupt} onSubmit={onResumeRun} details={details} onToggleDetails={onToggleDetails} composer={composer}/>}
+      <div className="studio-thread" key={run?.threadId}>
         {studioTab === "run" ? (
           <>
             {run ? (
               <>
+                {run.runStatus === "queued" && <div className="inspect-section">Queued · Waiting for this workspace</div>}
+                {run.state.rules&&<details className="inspect-section" data-testid="rule-sources">
+                  <summary>Project rules · {run.state.rules.sources.length} · {run.state.rules.version.slice(0,8)}</summary>
+                  {run.state.rules.branch}
+                  {run.state.rules.sources.map(doc=><details key={doc.path}><summary>{doc.path} · {doc.scope} · {doc.blob.slice(0,8)}</summary><pre className="code-block">{doc.text}</pre></details>)}
+                  {run.state.rules.inactive.map(file=><div key={file}>{file} · inactive</div>)}
+                </details>}
+                {run.state.review && activeWorkspace.path===run.repoPath && <details className="inspect-section"><summary>Propose a project lesson</summary>
+                  <p>Write a documentation proposal for review. No logs or prompts are copied.</p>
+                  <form onSubmit={e=>{e.preventDefault();const note=new FormData(e.currentTarget).get("lesson");onNewTask();onChangeDraft({task:"Propose documentation for review: "+note,dryRun:true,autoApprovePlan:false});}}>
+                    <textarea className="field-textarea" name="lesson" required maxLength={3000} aria-label="Documentation proposal"/>
+                    <button className="btn">Create draft</button>
+                  </form>
+                </details>}
+                {run.worktree && <TaskTreeInfo key={run.threadId} run={run}/>}
                 <div className="prompt-bubble">
-                  <div>{run.task}</div>
+                  {run.task.length > 175 ? <details>
+                    <summary>{run.task.slice(0, 135)}…</summary>
+                    <p>{run.task}</p>
+                  </details> : run.task}
                   <div className="prompt-meta tabular">
                     <span>{run.dryRun ? `dry-run (${run.dryRunScenario})` : "real CLI"}</span>
                     <span>·</span>
                     <span>max {run.state.maxIterations ?? run.maxIterations} iter</span>
                     <span>·</span>
-                    <span>{run.autoApprovePlan ? "auto-approve" : "HITL plan gate"}</span>
+                    <span>{run.autoApprovePlan && !run.state.rules ? "auto-approve" : "HITL plan gate"}</span>
                   </div>
                 </div>
 
@@ -657,22 +842,18 @@ export function StudioPanel({
                           key={`${step.node}-${step.timestamp}-${idx}`}
                           className="trace-item"
                         >
-                          <CheckCircle2
+                          {step.decision === "PAUSED_AT_INTERRUPT" ? <CircleAlert size={14} color="var(--warning)"/> : step.status === "FAILED" ? <XCircle size={14} color="#ff9e99"/> : <CheckCircle2
                             size={14}
                             strokeWidth={1.6}
-                            className={`trace-item-icon ${
-                              step.decision === "PAUSED_AT_INTERRUPT"
-                                ? "active"
-                                : step.status === "FAILED"
-                                  ? "failed"
-                                  : "done"
-                            }`}
-                          />
+                            className="trace-item-icon done"
+                          />}
                           <span>
                             <strong style={{ color: "var(--text-primary)", fontWeight: 500 }}>
-                              {step.node}
+                              {step.node.replaceAll("_", " ")}
                             </strong>{" "}
-                            — {step.summary}
+                            {step.summary.length > 145
+                              ? <details><summary>{step.summary.slice(0, 95)}…</summary>{step.summary}</details>
+                              : <span className="step-summary">{step.summary}</span>}
                           </span>
                           <span className="trace-item-dur tabular">
                             {step.durationMs}ms
@@ -696,22 +877,6 @@ export function StudioPanel({
                   ) : null}
                 </div>
 
-                {run.runStatus === "paused" &&
-                run.pendingInterrupt?.type === "plan_approval" ? (
-                  <PlanApprovalCard
-                    payload={run.pendingInterrupt}
-                    onSubmit={onResumeRun}
-                  />
-                ) : null}
-
-                {run.runStatus === "paused" &&
-                run.pendingInterrupt?.type === "human_escalation" ? (
-                  <EscalationCard
-                    payload={run.pendingInterrupt}
-                    onSubmit={onResumeRun}
-                  />
-                ) : null}
-
                 {run.errorMessage ? (
                   <div className="hitl-error">{run.errorMessage}</div>
                 ) : null}
@@ -731,6 +896,8 @@ export function StudioPanel({
                         {run.state.iteration ?? 0}/{run.state.maxIterations ?? run.maxIterations}
                       </span>
                     </div>
+                    <p>{run.state.integration?.integrated?"Integrated locally · "+run.state.integration.integrated:run.dryRun?"Simulation":"Local worktree"}</p>
+                    {run.state.coverage && <p>Review coverage · {run.state.coverage.parts.filter(p=>p.result?.partId===p.id).length}/{run.state.coverage.parts.length} parts · {run.state.coverage.manual.length} manual</p>}
                     {run.state.review?.instructions ? (
                       <div style={{ color: "var(--text-secondary)", fontSize: 12 }}>
                         {run.state.review.instructions}
@@ -740,16 +907,16 @@ export function StudioPanel({
                 ) : null}
               </>
             ) : (
-              <div className="inspect-section">
-                <div style={{ color: "var(--text-primary)", fontWeight: 500 }}>
-                  Ready to orchestrate AGY + Codex
-                </div>
-                <div style={{ color: "var(--text-muted)", fontSize: 12.5 }}>
-                  Describe a task below and launch a run. Start in Dry-run mode to test
-                  APPROVE, REVISE, or interactive interrupt() gates without spending tokens,
-                  or switch to Real CLI to run agy.EXE + codex.exe against a local Git repo.
-                </div>
-              </div>
+              <section className="empty-state">
+                <Sparkles size={24} color="var(--accent)" />
+                <h2>Ready for a task</h2>
+                <p>Describe a change below the canvas. Start with a dry run to preview the workflow without editing files.</p>
+                <ol>
+                  <li><strong>Plan</strong>Review steps and approve the file list.</li>
+                  <li><strong>Implement</strong>Codex works within the approved scope.</li>
+                  <li><strong>Verify & review</strong>Check changes and decide what to do next.</li>
+                </ol>
+              </section>
             )}
           </>
         ) : (
@@ -774,7 +941,7 @@ export function StudioPanel({
               </div>
             </div>
 
-            {inspectAgentKey ? (
+            {inspectAgentKey && !run ? (
               <SingleAgentConfigEditor
                 agentKey={inspectAgentKey}
                 value={agentConfigs[inspectAgentKey]}
@@ -821,8 +988,7 @@ export function StudioPanel({
         )}
       </div>
 
-      {/* Bottom Composer Dock */}
-      <div className="composer-dock">
+      {createPortal(!run ? <div className="composer-dock">
         <div className="composer-options">
           <select
             aria-label="Execution mode"
@@ -900,7 +1066,7 @@ export function StudioPanel({
             title={`${activeWorkspace.path || health?.defaults.repoPath || ""} — Click to switch workspace`}
             onClick={onOpenWorkspaceMenu}
           >
-            <FolderGit2 size={12} strokeWidth={1.7} color="#DC7D56" />
+            <FolderGit2 size={12} strokeWidth={1.7} color="var(--accent)" />
             <span className="composer-ws-path">
               {activeWorkspace.path || health?.defaults.repoPath || "Select workspace"}
             </span>
@@ -936,7 +1102,7 @@ export function StudioPanel({
             value={draftConfig.task}
             onChange={(e) => onChangeDraft({ task: e.target.value })}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void handleSubmit();
               }
@@ -945,7 +1111,7 @@ export function StudioPanel({
           <button
             type="button"
             className="composer-submit"
-            disabled={launching || run?.runStatus === "running"}
+            disabled={launching}
             title="Launch workflow run"
             aria-label="Launch workflow run"
             onClick={() => void handleSubmit()}
@@ -954,19 +1120,17 @@ export function StudioPanel({
           </button>
         </div>
 
-        <div className="composer-footer tabular">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <strong>
-              {run?.state.iteration ?? 0}/{run?.state.maxIterations ?? draftConfig.maxIterations}
-            </strong>
-            <span>iterations used</span>
-            <Info size={12} strokeWidth={1.6} />
-          </span>
-          <span>
-            MemorySaver · {health?.host ?? "127.0.0.1"}
-          </span>
+      </div> : run.pendingInterrupt?.type === "human_escalation" && run.runStatus === "paused" ? null : (
+        <div className="run-strip">
+          <span className={`status-chip ${run.runStatus}`}>{run.runStatus}</span>
+          <span>{run.activeNode?.replaceAll("_", " ") ?? run.task}</span>
+          <span className="tabular">{run.state.iteration ?? 0}/{run.state.maxIterations ?? run.maxIterations}</span>
+          {run.runStatus === "queued" ? <button className="btn" onClick={onStopRun}>Cancel queued task</button>
+            : run.runStatus === "running" ? <button className="btn danger" onClick={onStopRun}>Stop run</button>
+            : run.runStatus === "paused" ? <button className="btn" onClick={() => { if (!details) onToggleDetails(); }}>{run.pendingInterrupt?.type==="final"?"Review candidate":"Review plan"}</button>
+            : <button className="btn" onClick={onNewTask}>Next task</button>}
         </div>
-      </div>
+      ), composer)}
     </aside>
   );
 }

@@ -234,7 +234,7 @@ export function SingleAgentConfigEditor({
 
   const renderIcon = () => {
     if (agentKey === "agyPlanner") {
-      return <Sparkles size={14} strokeWidth={1.7} color="#DC7D56" />;
+      return <Sparkles size={14} strokeWidth={1.7} color="var(--accent)" />;
     }
     if (agentKey === "codexWorker") {
       return <Bot size={14} strokeWidth={1.7} color="#9C8AD6" />;
@@ -438,7 +438,7 @@ export function AgentConfigModal({
       <div className="modal-card modal-agents" data-testid="agent-config-modal">
         <div className="modal-header">
           <div className="modal-title-group">
-            <Cpu size={16} strokeWidth={1.6} color="#DC7D56" />
+            <Cpu size={16} strokeWidth={1.6} color="var(--accent)" />
             <span className="modal-title">Agent models &amp; reasoning effort</span>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>

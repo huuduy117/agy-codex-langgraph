@@ -90,15 +90,21 @@ export interface SavedWorkspace {
 }
 
 export type WorkflowStatus =
+  | "RULES_CHANGED"
   | "PLANNING"
   | "AWAITING_APPROVAL"
   | "CODING"
   | "VERIFYING"
+  | "AWAITING_FINAL"
+  | "INTEGRATING"
   | "REVIEWING"
   | "DONE"
   | "FAILED";
 
 export type RunLifecycleStatus =
+  | "queued"
+  | "stopping"
+  | "interrupted"
   | "running"
   | "paused"
   | "done"
@@ -117,7 +123,15 @@ export interface CodexExecution {
   modifiedFiles: string[];
 }
 
+export interface Evidence {
+  version: string;
+  block?:string;
+  note?:string;
+  criteria:{id:string;text:string;manual:boolean;checks:string[]}[];
+  checks:{name:string;status:string;detail:string;durationMs:number}[];
+}
 export interface VerifyResult {
+  evidence?:Evidence;
   passed: boolean;
   exitCode: number;
   summary: string;
@@ -155,6 +169,9 @@ export interface WorkspaceSnapshot {
 }
 
 export interface WorkflowStateSlice {
+  rules?:{branch:string;version:string;block?:string;sources:{path:string;scope:string;blob:string;text:string}[];inactive:string[]}|null;
+  integration?:{version:string;target:string;base:string;dir:string;sha:string;diff:string;checks?:VerifyResult;block?:string;review?:Review;integrated?:string}|null;
+  coverage?:{files:string[];manual:string[];parts:{id:string;file:string;kind:string;offset:number;text:string;result?:Review & {partId:string}}[]}|null;
   task?: string;
   repoPath?: string;
   autoApprovePlan?: boolean;
@@ -185,6 +202,7 @@ export interface StepLogEvent {
 }
 
 export interface PlanApprovalInterrupt {
+  impact?: {files: {path: string; reason: string}[]; warnings: string[]; requiresReview: boolean};
   type: "plan_approval";
   task: string;
   plan: Plan;
@@ -200,7 +218,7 @@ export interface HumanEscalationInterrupt {
   plan: Plan | null;
 }
 
-export type PendingInterrupt = PlanApprovalInterrupt | HumanEscalationInterrupt;
+export type PendingInterrupt = {type:"budget";reason:string;node:string} | {type:"rules";reason:string} | {type:"final";version:string;block?:string} | {type:"quality";version:string;evidence:Evidence} | PlanApprovalInterrupt | HumanEscalationInterrupt;
 
 export interface VisitedEdge {
   source: string;
@@ -208,6 +226,11 @@ export interface VisitedEdge {
 }
 
 export interface RunSnapshot {
+  queueHold?:boolean;
+  epic?:{id:string;version:string;title:string;target:string;key:string;depends:string[];files:string[];resources:string[];criteria:string[];replacedBy?:string;replaces?:string;slots:number;overall?:{sha:string;passed:boolean;summary:string}};
+  worktree?:{branch:string;dir:string;base:string;target:string;cwd:string;ready:boolean;bytes?:number;removed?:boolean};
+  queueId: string;
+  queuePaused: boolean;
   threadId: string;
   createdAt: string;
   updatedAt: string;
@@ -232,6 +255,10 @@ export interface RunSnapshot {
 }
 
 export interface HealthInfo {
+  retentionDays?:number;
+  epics?:boolean;
+  isolated?:boolean;
+  queues?: boolean;
   ok: boolean;
   host: string;
   cwd: string;
@@ -251,6 +278,7 @@ export interface HealthInfo {
 }
 
 export interface CreateRunPayload {
+  allowDirtyBase?:boolean;
   task: string;
   repoPath?: string;
   dryRun: boolean;
@@ -268,5 +296,5 @@ export interface CreateRunPayload {
   };
 }
 
-export type CenterTab = "editor" | "runs" | "checks";
+export type CenterTab = "epics" | "editor" | "runs" | "checks";
 export type StudioTab = "run" | "inspect";

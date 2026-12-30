@@ -29,6 +29,7 @@ export function createCodexWorkerNode(deps: CodexWorkerNodeDeps) {
       codexResult = await deps.codex.execute(
         {
           task: state.task,
+          rules:state.rules,
           repoPath: state.repoPath,
           plan: state.plan,
           iteration: nextIteration,

@@ -1,17 +1,12 @@
 import {
-  Activity,
   GitBranch,
-  HelpCircle,
-  History,
-  Layers,
   PanelLeft,
   PanelRightOpen,
-  Play,
+  PanelRightClose,
   Plus,
-  Search,
+
   Settings,
-  ShieldCheck,
-  Terminal,
+
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -19,7 +14,10 @@ import {
   createRun,
   fetchHealth,
   fetchModelCatalog,
-  fetchRuns,
+  fetchRuns,deleteHistory,
+  fetchRun,
+  resumeQueue,
+  subscribeQueues,
   resumeRun,
   stopRun,
   subscribeRunEvents,
@@ -31,6 +29,7 @@ import {
   sanitizeAgySetting,
 } from "./components/AgentConfigControls";
 import { LogsDrawer } from "./components/LogsDrawer";
+import {EpicView} from "./components/EpicView";
 import { ChecksView, RunsView } from "./components/RunsAndChecksViews";
 import { StudioPanel } from "./components/StudioPanel";
 import { WorkflowCanvas } from "./components/WorkflowCanvas";
@@ -148,10 +147,16 @@ export function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
   const [refreshingModels, setRefreshingModels] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [historyOffset,setHistoryOffset]=useState(50);
+  const [hasMore,setHasMore]=useState(false);
   const [runs, setRuns] = useState<RunSnapshot[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>();
   const [centerTab, setCenterTab] = useState<CenterTab>("editor");
   const [studioTab, setStudioTab] = useState<StudioTab>("run");
+  const [composer, setComposer] = useState<HTMLDivElement | null>(null);
+  const [details, setDetails] = useState(false);
+  const [sidebar, setSidebar] = useState(true);
   const [studioCollapsed, setStudioCollapsed] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [logsExpanded, setLogsExpanded] = useState(false);
@@ -181,7 +186,7 @@ export function App() {
   );
 
   const [draftConfig, setDraftConfig] = useState<CreateRunPayload>({
-    task: "Add null-safe payload validation and unit tests in src/example.ts",
+    task: "",
     repoPath: "",
     dryRun: true,
     dryRunScenario: "revise",
@@ -241,14 +246,14 @@ export function App() {
   }, [runtimeSettings]);
 
   const activeRun =
-    runs.find((r) => r.threadId === activeThreadId) ?? runs[0] ?? null;
+    runs.find((r) => r.threadId === activeThreadId) ?? null;
 
   const upsertRun = useCallback((snapshot: RunSnapshot) => {
     setRuns((prev) => {
       const exists = prev.some((r) => r.threadId === snapshot.threadId);
       if (exists) {
         return prev.map((r) =>
-          r.threadId === snapshot.threadId ? snapshot : r
+          r.threadId === snapshot.threadId && r.updatedAt <= snapshot.updatedAt ? snapshot : r
         );
       }
       return [snapshot, ...prev];
@@ -271,6 +276,10 @@ export function App() {
     void fetchHealth()
       .then((info) => {
         setHealth(info);
+        if (!info.queues) {
+          setNotice("The current API predates queues. Finish active tasks before restarting the server.");
+          void fetchRuns().then(existing => existing.reverse().forEach(upsertRun));
+        }
         setDraftConfig((prev) => ({
           ...prev,
           repoPath: prev.repoPath || info.defaults.repoPath,
@@ -295,29 +304,51 @@ export function App() {
 
     void loadModels(false);
 
-    void fetchRuns()
-      .then((existing) => {
-        setRuns(existing);
-        if (existing[0]) {
-          setActiveThreadId(existing[0].threadId);
-        }
-      })
-      .catch(() => {});
   }, [loadModels]);
 
   useEffect(() => {
+    let first = true;
+    const known = new Set<string>();
+    const refresh = async () => {
+      try {
+        const existing = await fetchRuns();
+        if(first)setHasMore(existing.length===50);
+        if(existing.length>=50){
+          const active=await fetchRuns("?active=1");
+          const ids=new Set(existing.map(item=>item.threadId));
+          existing.push(...active.filter(item=>!ids.has(item.threadId)));
+        }
+        existing.reverse().forEach(item => { known.add(item.threadId); upsertRun(item); });
+        if (first && existing.length) setActiveThreadId(id => id === undefined ? existing.at(-1)!.threadId : id);
+        first = false;
+      } catch (err) { setNotice(String(err)); }
+    };
+    return subscribeQueues(change => {
+      if (!known.has(change.threadId)) {
+        known.add(change.threadId);
+        void fetchRun(change.threadId).then(upsertRun).catch(err => setNotice(String(err)));
+      }
+      setRuns(prev => prev.map(run => run.threadId === change.threadId && run.updatedAt <= change.updatedAt
+        ? {...run, ...change} : run));
+    }, refresh);
+  }, [upsertRun]);
+
+  useEffect(() => {
     if (!activeThreadId) return;
+    let paused = false;
     const unsubscribe = subscribeRunEvents(activeThreadId, (snapshot) => {
       upsertRun(snapshot);
-      if (snapshot.runStatus === "paused") {
+      if (!paused && snapshot.runStatus === "paused") {
         setStudioCollapsed(false);
         setStudioTab("run");
       }
+      paused = snapshot.runStatus === "paused";
     });
     return unsubscribe;
   }, [activeThreadId, upsertRun]);
 
   const handleLaunchRun = useCallback(async () => {
+    if (!health?.queues) throw new Error("Connect to the updated Studio server before launching a new task.");
     const payload: CreateRunPayload = {
       ...draftConfig,
       repoPath: activeWorkspace.path || draftConfig.repoPath || undefined,
@@ -332,13 +363,15 @@ export function App() {
           : undefined,
       agentConfigs: buildRunAgentConfigsPayload(agentConfigs),
     };
+    if(health.isolated && !payload.dryRun){
+      if(!window.confirm("Create a separate Git worktree from HEAD? Uncommitted changes will be excluded. Source workspace: "+payload.repoPath))throw Error("Worktree creation cancelled.");
+      payload.allowDirtyBase=true;
+    }
     const { threadId, run } = await createRun(payload);
     upsertRun(run);
-    setActiveThreadId(threadId);
-    setCenterTab("editor");
-    setStudioTab("run");
-    setStudioCollapsed(false);
-  }, [draftConfig, activeWorkspace, agentConfigs, runtimeSettings, upsertRun]);
+    selectRun(threadId);
+    setDraftConfig(prev => prev.task === payload.task ? { ...prev, task: "" } : prev);
+  }, [health, draftConfig, activeWorkspace, agentConfigs, runtimeSettings, upsertRun]);
 
   const handleChangeAgentConfig = useCallback(
     (key: AgentKey, patch: Partial<AgentSettingDraft>) => {
@@ -354,18 +387,19 @@ export function App() {
     async (payload: Record<string, unknown>) => {
       if (!activeRun) return;
       await resumeRun(activeRun.threadId, payload);
+      setDetails(false);
     },
     [activeRun]
   );
 
   const handleStopRun = useCallback(async () => {
     if (!activeRun) return;
-    await stopRun(activeRun.threadId);
+    try { await stopRun(activeRun.threadId); } catch (err) { setNotice(String(err)); }
   }, [activeRun]);
 
   const handleClearLogs = useCallback(async () => {
     if (!activeRun) return;
-    await clearRunLogs(activeRun.threadId);
+    try { await clearRunLogs(activeRun.threadId); } catch (err) { setNotice(String(err)); }
   }, [activeRun]);
 
   const handleSelectNode = useCallback((nodeId: string) => {
@@ -374,140 +408,63 @@ export function App() {
     setStudioTab("inspect");
   }, []);
 
-  const hasPausedHitl = activeRun?.runStatus === "paused";
+  function selectRun(threadId: string | null) {
+    setActiveThreadId(threadId);
+    setDetails(false);
+    setSelectedNodeId(null);
+    setStudioTab("run");
+    setCenterTab("editor");
+    setStudioCollapsed(false);
+  }
+  const mode = activeRun ?? draftConfig;
+  const groups = new Map<string, RunSnapshot[]>();
+  for (const run of runs) {
+    const group = run.queueId ?? run.repoPath;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(run);
+  }
   const effectiveLogsExpanded = logsExpanded || logsPinned;
 
   return (
     <div
-      className={`lunation-shell ${studioCollapsed ? "studio-collapsed" : ""}`}
+      className={`lunation-shell ${studioCollapsed ? "studio-collapsed" : ""} ${details ? "expanded" : ""} ${sidebar ? "" : "compact"}`}
     >
-      {/* Zone 1: Far-left Vertical Icon Rail (~48px) */}
-      <nav className="icon-rail" aria-label="Primary workspace navigation">
-        <div className="rail-group">
-          <button
-            type="button"
-            className="rail-btn"
-            title="New run"
-            aria-label="New run"
-            onClick={() => {
-              setStudioCollapsed(false);
-              setStudioTab("run");
-            }}
-          >
-            <Plus size={17} strokeWidth={1.6} />
-          </button>
-          <button
-            type="button"
-            className={`rail-btn ${centerTab === "runs" ? "active" : ""}`}
-            title="Search runs"
-            aria-label="Search runs"
-            onClick={() => setCenterTab("runs")}
-          >
-            <Search size={16} strokeWidth={1.6} />
-          </button>
-          <button
-            type="button"
-            className="rail-btn"
-            title="Toggle studio panel"
-            aria-label="Toggle studio panel"
-            onClick={() => setStudioCollapsed((v) => !v)}
-          >
-            <PanelLeft size={16} strokeWidth={1.6} />
-          </button>
-
-          <div className="rail-divider" />
-
-          <button
-            type="button"
-            className={`rail-btn ${centerTab === "editor" ? "active" : ""}`}
-            title="Node editor"
-            aria-label="Node editor"
-            onClick={() => setCenterTab("editor")}
-          >
-            <GitBranch size={16} strokeWidth={1.6} />
-          </button>
-          <button
-            type="button"
-            className={`rail-btn ${centerTab === "checks" ? "active" : ""}`}
-            title="Checks & diff guardrails"
-            aria-label="Checks & diff guardrails"
-            onClick={() => setCenterTab("checks")}
-          >
-            <ShieldCheck size={16} strokeWidth={1.6} />
-            {activeRun?.state.verifyResult &&
-            !activeRun.state.verifyResult.passed ? (
-              <span className="rail-dot" />
-            ) : null}
-          </button>
-          <button
-            type="button"
-            className={`rail-btn ${effectiveLogsExpanded ? "active" : ""}`}
-            title="Toggle logs drawer"
-            aria-label="Toggle logs drawer"
-            onClick={() => setLogsExpanded((v) => !v)}
-          >
-            <Terminal size={16} strokeWidth={1.6} />
-          </button>
+      <nav className="task-rail" aria-label="Task navigation">
+        <div className="rail-head">
+          {sidebar && <strong><GitBranch size={17} /> Flow Studio</strong>}
+          <button className="rail-btn" aria-label="Toggle sidebar" aria-expanded={sidebar} onClick={() => setSidebar(!sidebar)}><PanelLeft size={17}/></button>
         </div>
-
-        <div className="rail-group">
-          <button
-            type="button"
-            className="rail-btn"
-            title="State topology"
-            aria-label="State topology"
-            onClick={() => {
-              setCenterTab("editor");
-              setStudioTab("inspect");
-              setStudioCollapsed(false);
-            }}
-          >
-            <Layers size={16} strokeWidth={1.6} />
-          </button>
-          <button
-            type="button"
-            className="rail-btn"
-            title="Super-step telemetry"
-            aria-label="Super-step telemetry"
-            onClick={() => setCenterTab("runs")}
-          >
-            <Activity size={16} strokeWidth={1.6} />
-          </button>
-          <button
-            type="button"
-            className="rail-btn"
-            title={
-              hasPausedHitl
-                ? "Action required: workflow paused at interrupt()"
-                : "Workflow guardrails info"
-            }
-            aria-label="Workflow status"
-            onClick={() => {
-              setStudioCollapsed(false);
-              setStudioTab("run");
-            }}
-          >
-            <HelpCircle size={16} strokeWidth={1.6} />
-            {hasPausedHitl ? <span className="rail-dot" /> : null}
-          </button>
-          <button
-            type="button"
-            className={`rail-btn ${agentModalOpen ? "active" : ""}`}
-            title="Agent models & effort settings"
-            aria-label="Agent models and effort settings"
-            onClick={() => setAgentModalOpen(true)}
-          >
-            <Settings size={16} strokeWidth={1.6} />
-          </button>
-        </div>
+        <button className="btn btn-coral" aria-label="New task" onClick={() => selectRun(null)}><Plus size={16}/>{sidebar && "New task"}</button>
+        {sidebar && <div className="task-list">
+          {!runs.length && <p>Your tasks will appear here.</p>}
+          {Array.from(groups, ([queueId, items]) => {
+            const path = items[0]!.repoPath;
+            const blocker = items.find(item => item.queuePaused);
+            const waiting = items.filter(item => item.runStatus === "queued").reverse();
+            const others = items.filter(item => item.runStatus !== "queued");
+            return <section key={queueId}>
+            <h3 title={path}>{path.split(/[\\/]/).pop() || path}</h3>
+            {blocker && <div className="queue-warning">
+              <strong>Queue paused</strong>
+              <button className="btn" onClick={() => selectRun(blocker.threadId)}>View cause</button>
+              <button className="btn" onClick={() => void resumeQueue(queueId).catch(err => setNotice(String(err)))}>Resume queue</button>
+            </div>}
+            {[...others.filter(r => !["done","failed","stopped"].includes(r.runStatus)), ...waiting,
+              ...others.filter(r => ["done","failed","stopped"].includes(r.runStatus))].map(item => <button key={item.threadId} className="task-row" title={item.task}
+              aria-current={item.threadId === activeThreadId} onClick={() => selectRun(item.threadId)}>
+              <span>{item.task}</span><small className={`status-chip ${item.runStatus}`}>{item.runStatus}{item.runStatus === "queued" && " · " + (waiting.indexOf(item) + 1)}</small>
+            </button>)}
+          </section>; })}
+        </div>}
+        <button className="btn settings-btn" aria-label="Agent models and effort settings" onClick={() => setAgentModalOpen(true)}>
+          <Settings size={16}/>{sidebar && "Models & settings"}
+        </button>
       </nav>
-
-      {/* Zone 2 + 3: Top Navbar + Center Canvas/Tabs + Bottom Logs Bar */}
       <main className="workspace-column">
         <header className="editor-navbar">
           <div className="nav-left">
             <div className="nav-breadcrumb">
-              <WorkspaceSwitcher
+              {activeRun ? <strong className="nav-owner" title={activeRun.repoPath}>{activeRun.repoPath.split(/[\\/]/).pop()}</strong> : <WorkspaceSwitcher
                 open={wsMenuOpen}
                 browserOpen={wsBrowserOpen}
                 workspaces={workspaces}
@@ -549,59 +506,11 @@ export function App() {
                     [pathKey]: info,
                   }));
                 }}
-              />
-              <span className="nav-slash">/</span>
-              <span className="nav-title">AGY · Codex Flow</span>
-            </div>
-
-            <div className="nav-tags">
-              <span className={`tag-pill ${draftConfig.dryRun ? "" : "coral"}`}>
-                {draftConfig.dryRun
-                  ? `dry-run · ${draftConfig.dryRunScenario}`
-                  : "real-cli"}
-              </span>
-              <span className="tag-pill">
-                {runtimeSettings.codexSandbox ||
-                  health?.defaults.codexSandbox ||
-                  "workspace-write"}
-              </span>
-              <span className="tag-pill tabular">
-                max {activeRun?.state.maxIterations ?? draftConfig.maxIterations}
-              </span>
+              />}
             </div>
           </div>
-
           <div className="nav-right">
-            <button
-              type="button"
-              className="btn"
-              onClick={() =>
-                setDraftConfig((prev) => ({ ...prev, dryRun: !prev.dryRun }))
-              }
-            >
-              {draftConfig.dryRun ? "Switch to CLI" : "Switch to Dry-run"}
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-coral"
-              disabled={activeRun?.runStatus === "running"}
-              onClick={() => void handleLaunchRun()}
-            >
-              <Play size={13} strokeWidth={2.2} />
-              <span>Run flow</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-ghost-icon"
-              title="Run history"
-              aria-label="Run history"
-              onClick={() => setCenterTab("runs")}
-            >
-              <History size={15} strokeWidth={1.6} />
-            </button>
-
+            <span className={`tag-pill ${mode.dryRun ? "" : "coral"}`}>{mode.dryRun ? "Dry-run" : "Real CLI"}</span>
             <div className="split-counter tabular" title="Current iteration count">
               <span className="split-counter-label">Iter</span>
               <span className="split-counter-val">
@@ -610,6 +519,7 @@ export function App() {
               </span>
             </div>
 
+            {!studioCollapsed && <button className="btn btn-ghost-icon" aria-label="Hide execution" onClick={() => { setDetails(false); setStudioCollapsed(true); }}><PanelRightClose size={15}/></button>}
             {studioCollapsed ? (
               <button
                 type="button"
@@ -624,6 +534,7 @@ export function App() {
           </div>
         </header>
 
+        {notice && <button className="hitl-error" role="alert" onClick={() => setNotice("")}>{notice} ×</button>}
         <div className="center-stage">
           {/* Floating Top-Center Tab Capsule (Editor | Runs | Checks) */}
           <div className="floating-tabs" role="tablist" aria-label="Workspace views">
@@ -634,14 +545,14 @@ export function App() {
               className={`floating-tab-btn ${centerTab === "editor" ? "active" : ""}`}
               onClick={() => setCenterTab("editor")}
             >
-              Editor
+              Workflow
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={centerTab === "runs"}
               className={`floating-tab-btn ${centerTab === "runs" ? "active" : ""}`}
-              onClick={() => setCenterTab("runs")}
+              onClick={() => { setDetails(false); setCenterTab("runs"); }}
             >
               <span>Runs</span>
               {runs.length > 0 ? (
@@ -653,42 +564,57 @@ export function App() {
               role="tab"
               aria-selected={centerTab === "checks"}
               className={`floating-tab-btn ${centerTab === "checks" ? "active" : ""}`}
-              onClick={() => setCenterTab("checks")}
+              onClick={() => { setDetails(false); setCenterTab("checks"); }}
             >
               Checks
             </button>
+            {health?.epics && <button role="tab" className={"floating-tab-btn "+(centerTab==="epics"?"active":"")} aria-selected={centerTab==="epics"} onClick={()=>setCenterTab("epics")}>Epics</button>}
           </div>
 
           {centerTab === "editor" ? (
             <WorkflowCanvas
               run={activeRun}
               selectedNodeId={selectedNodeId}
-              dryRun={draftConfig.dryRun}
+              focusNode={details ? (studioTab === "inspect" ? selectedNodeId : activeRun?.activeNode) ?? "agy_planner" : null}
+              dryRun={mode.dryRun}
               agentConfigs={agentConfigs}
               modelCatalog={modelCatalog}
               onSelectNode={handleSelectNode}
-              onStopRun={() => void handleStopRun()}
-              onFocusHitl={() => {
+              onFocusHitl={studioCollapsed ? () => {
                 setStudioCollapsed(false);
                 setStudioTab("run");
-              }}
+              } : undefined}
             />
           ) : null}
 
           {centerTab === "runs" ? (
             <RunsView
+              older={hasMore?async()=>{
+                try{
+                  const page=await fetchRuns("?offset="+historyOffset);
+                  setRuns(prev=>[...prev,...page.filter(x=>!prev.some(y=>y.threadId===x.threadId))]);
+                  setHistoryOffset(historyOffset+page.length);
+                  setHasMore(page.length===50);
+                }catch(error){setNotice(String(error));}
+              }:undefined}
+              remove={activeRun&&health?.retentionDays&&!activeRun.epic&&!activeRun.queuePaused&&(!activeRun.worktree||activeRun.worktree.removed)&&["done","failed","stopped"].includes(activeRun.runStatus)&&Date.parse(activeRun.updatedAt)<=Date.now()-health.retentionDays*86400000?
+              async()=>{
+                const id=activeRun.threadId;
+                if(!window.confirm("Permanently delete history and checkpoints for "+id+"?"))return;
+                try{await deleteHistory(id);selectRun(null);setRuns(prev=>prev.filter(item=>item.threadId!==id));setHistoryOffset(n=>Math.max(0,n-1));}
+                catch(error){setNotice(String(error));}
+              }:undefined}
               runs={runs}
               activeRun={activeRun}
-              onSelectRun={(threadId) => {
-                setActiveThreadId(threadId);
-                setCenterTab("editor");
-              }}
+              onSelectRun={selectRun}
             />
           ) : null}
 
+          {centerTab==="epics"&&<EpicView key={activeWorkspace.path} runs={runs} workspace={activeWorkspace.path} select={selectRun}/>}
           {centerTab === "checks" ? <ChecksView run={activeRun} /> : null}
         </div>
 
+        <div ref={setComposer} className="composer-slot"/>
         <LogsDrawer
           logs={activeRun?.logs ?? []}
           expanded={effectiveLogsExpanded}
@@ -713,8 +639,11 @@ export function App() {
       </main>
 
       {/* Zone 4: Right Docked Workflow Studio Panel */}
-      {!studioCollapsed ? (
+      {composer && (
         <StudioPanel
+          composer={composer}
+          onStopRun={handleStopRun}
+          onNewTask={() => selectRun(null)}
           health={health}
           run={activeRun}
           studioTab={studioTab}
@@ -737,9 +666,11 @@ export function App() {
           onOpenFolderBrowser={() => setWsBrowserOpen(true)}
           onLaunchRun={handleLaunchRun}
           onResumeRun={handleResumeRun}
-          onCollapse={() => setStudioCollapsed(true)}
+          details={details}
+          onToggleDetails={() => { setStudioCollapsed(false); setCenterTab("editor"); setDetails(v => !v); }}
+          onCollapse={() => { setDetails(false); setStudioCollapsed(true); }}
         />
-      ) : null}
+      )}
 
       <AgentConfigModal
         open={agentModalOpen}

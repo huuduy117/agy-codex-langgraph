@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "test": "vitest run",
+    "test:studio": "tsx scripts/studio-browser.ts",
     "test:watch": "vitest",
     "cli": "tsx src/cli.ts",
     "dry-run": "tsx src/cli.ts --dry-run",
@@ -26,12 +27,15 @@
   "dependencies": {
     "@langchain/langgraph": "^1.1.0",
     "@langchain/langgraph-checkpoint": "^1.0.0",
+    "@langchain/langgraph-checkpoint-sqlite": "^1.1.1",
+    "typescript": "^5.9.3",
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.0.0",
+    "playwright": "^1.66.1",
     "tsx": "^4.19.0",
-    "typescript": "^5.8.0",
     "vitest": "^3.1.0"
   }
 }

@@ -17,7 +17,7 @@ async function startTestServer(
 ): Promise<RunningWorkflowServer> {
   const srv = await createWorkflowServer({
     host: "127.0.0.1",
-    port: 0,
+    databasePath: ":memory:", port: 0,
     envConfig: loadEnvConfig({}),
     defaultStepDelayMs: 0,
     ...overrides,
@@ -401,4 +401,213 @@ describe("Workflow HTTP/SSE bridge server", () => {
     expect(full.state.verifyResult?.passed).toBe(true);
     expect(full.state.diff).toContain("+const ok = true;");
   });
+});
+
+async function post(base: string, endpoint: string, body: object = {}) {
+  return fetch(base + "/api/" + endpoint, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+}
+
+async function tempWorkspace() {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "studio-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function restart(options: WorkflowServerOptions) {
+  await servers.pop()!.close();
+  return startTestServer(options);
+}
+
+it("reopens SQLite at both interrupts, keeps the thread and persists cleared logs", async () => {
+  const options = { databasePath: path.join(await tempWorkspace(), "runs.db") };
+  let {baseUrl} = await startTestServer(options);
+  const {threadId} = await (await post(baseUrl, "runs", { task: "restart", maxIterations: 1 })).json();
+  const endpoint = "runs/" + threadId;
+  await waitForRunStatus(baseUrl, threadId, ["paused"]);
+  ({baseUrl} = await restart(options));
+  const plan = await waitForRunStatus(baseUrl, threadId, ["paused"]);
+  expect(plan.pendingInterrupt?.type).toBe("plan_approval");
+  expect((await post(baseUrl, endpoint + "/resume", { action: "approve" })).status).toBe(202);
+  await waitForRunStatus(baseUrl, threadId, ["paused"]);
+  ({baseUrl} = await restart(options));
+  const review = await waitForRunStatus(baseUrl, threadId, ["paused"]);
+  expect(review.pendingInterrupt?.type).toBe("human_escalation");
+  expect(review.logs.length).toBeGreaterThan(plan.logs.length);
+  await post(baseUrl, endpoint + "/resume", {action: "continue", instructions: "Fix", extraIterations: 1});
+  expect((await waitForRunStatus(baseUrl, threadId, ["done"])).state.iteration).toBe(2);
+  await fetch(baseUrl + "/api/" + endpoint + "/logs", {method:"DELETE"});
+  ({baseUrl} = await restart(options));
+  expect((await waitForRunStatus(baseUrl, threadId, ["done"])).logs).toEqual([]);
+});
+
+it("serializes a worktree, keeps the interrupt across restart and only resumes its own queue once", async () => {
+  const a = await tempWorkspace();
+  const b = await tempWorkspace();
+  const { execFileSync } = await import("node:child_process");
+  const { mkdir } = await import("node:fs/promises");
+  execFileSync("git", ["init", "-q", a]);
+  await mkdir(path.join(a, "child"));
+  const options = {databasePath: path.join(await tempWorkspace(), "runs.db")};
+  let {baseUrl} = await startTestServer(options);
+  const start = async (task: string, repoPath: string, autoApprovePlan = true) =>
+    (await post(baseUrl, "runs", {task, repoPath, autoApprovePlan, dryRunScenario:"approve"})).json();
+  const first = await start("A1", a, false);
+  const second = await start("A2", path.join(a, "child"));
+  const cancel = await start("A3", a);
+  await post(baseUrl, "runs/" + cancel.threadId + "/stop");
+  expect(second.run.runStatus).toBe("queued");
+  const other = await start("B1", b);
+  await waitForRunStatus(baseUrl, other.threadId, ["done"]);
+  await waitForRunStatus(baseUrl, first.threadId, ["paused"]);
+  ({baseUrl} = await restart(options));
+  await waitForRunStatus(baseUrl, second.threadId, ["queued"]);
+  const respond = () => post(baseUrl, "runs/" + first.threadId + "/resume", {action:"reject"});
+  expect((await Promise.all([respond(),respond()])).map(r=>r.status).sort()).toEqual([202,409]);
+  await waitForRunStatus(baseUrl, first.threadId, ["failed"]);
+  ({baseUrl} = await restart(options));
+  await waitForRunStatus(baseUrl, second.threadId, ["queued"]);
+  const resume = () => post(baseUrl, "queues/" + second.run.queueId + "/resume");
+  expect((await Promise.all([resume(),resume()])).map(r=>r.status).sort()).toEqual([200,409]);
+  const done = await waitForRunStatus(baseUrl, second.threadId, ["done"]);
+  expect(done.logs.filter(l => l.node === "codex_worker")).toHaveLength(1);
+  await waitForRunStatus(baseUrl, cancel.threadId, ["stopped"]);
+});
+
+it("stops an active task before opening the next slot", async () => {
+  const {baseUrl} = await startTestServer({defaultStepDelayMs:500});
+  const first = await (await post(baseUrl, "runs", {task:"A"})).json();
+  const second = await (await post(baseUrl, "runs", {task:"B", autoApprovePlan:true, stepDelayMs:0})).json();
+  await post(baseUrl,"runs/"+first.threadId+"/stop");
+  await waitForRunStatus(baseUrl,first.threadId,["stopped"]);
+  await waitForRunStatus(baseUrl,second.threadId,["queued"]);
+  await post(baseUrl,"queues/"+first.run.queueId+"/resume");
+  await waitForRunStatus(baseUrl,second.threadId,["done"]);
+});
+
+it.each(["codex_worker", "verify_node"])("requires a fresh review after restart inside %s", async node => {
+  const {execFileSync} = await import("node:child_process");
+  const {writeFile, unlink} = await import("node:fs/promises");
+  const {DeterministicVerifier} = await import("../../src/verify/verifier.js");
+  const repoPath = await tempWorkspace();
+  execFileSync("git",["init","-q",repoPath]);
+  const file = path.join(repoPath,"a.ts");
+  const outside = path.join(repoPath,"other.ts");
+  let entered!: () => void;
+  const wrote = new Promise<void>(resolve => entered = resolve);
+  let executions = 0;
+  let blocked = true;
+  const stall = async (signal?: AbortSignal) => {
+    entered();
+    await new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), {once:true}));
+    throw new Error("interrupted");
+  };
+  const options: WorkflowServerOptions = {
+    databasePath:path.join(await tempWorkspace(),"studio.db"),
+    adapterFactory: () => ({
+      agy: { name:"test", async plan(){return {steps:["write"],allowedFiles:["a.ts"],acceptanceCriteria:["ok"]};},
+        async review(){ return {decision:"APPROVE",issues:[],instructions:"ok"}; } },
+      codex: { name:"test", async execute(_,signal) {
+        executions++;
+        await writeFile(file,"in progress");
+        if (blocked && node === "codex_worker") await stall(signal);
+        return {status:"COMPLETED",modifiedFiles:["a.ts"],summary:"done"};
+      }},
+      verifier: {
+        captureBaseline(root){ return new DeterministicVerifier({verifyCommands:[],verifyTimeoutMs:1000,maxDiffChars:1000,maxErrorTailChars:100}).captureBaseline(root); },
+        async verify(_,signal) {
+          if (blocked && node === "verify_node") await stall(signal);
+          return {diff:"",verifyResult:{passed:true,summary:"ok",exitCode:0,rawErrorTail:"",outOfScopeFiles:[]}};
+        },
+      }
+    }),
+  };
+  let {baseUrl} = await startTestServer(options);
+  const {threadId} = await (await post(baseUrl,"runs",{task:"recovery",repoPath,dryRun:false,autoApprovePlan:true})).json();
+  await wrote;
+  blocked = false;
+  ({baseUrl} = await restart(options));
+  const endpoint = "runs/" + threadId + "/recovery";
+  const inspect = async () => (await fetch(baseUrl+"/api/"+endpoint)).json();
+  await waitForRunStatus(baseUrl, threadId, ["interrupted"]);
+  expect(executions).toBe(1);
+  const preview = await inspect();
+  expect(preview.node).toBe(node);
+  expect(preview.files).toEqual(["a.ts"]);
+  expect(preview.iterationFiles).toEqual(["a.ts"]);
+  expect(preview.diff).toContain("in progress");
+  await writeFile(file,"changed after preview");
+  expect((await post(baseUrl,endpoint,preview)).status).toBe(409);
+  await writeFile(outside,"outside");
+  const invalid = await inspect();
+  expect(invalid.blocks.join(" ")).toContain("other.ts");
+  expect(invalid.diff).not.toContain("outside");
+  expect((await post(baseUrl,endpoint,invalid)).status).toBe(409);
+  await unlink(outside);
+  const fresh = await inspect();
+  const confirm = () => post(baseUrl,endpoint,{token:fresh.token});
+  expect((await Promise.all([confirm(),confirm()])).map(r => r.status).sort()).toEqual([202,409]);
+  await waitForRunStatus(baseUrl,threadId,["done"]);
+  expect(executions).toBe(node === "codex_worker" ? 2 : 1);
+});
+
+it("runs independent workspaces concurrently, then advances FIFO on success", async () => {
+  const {baseUrl} = await startTestServer();
+  const [a,b] = await Promise.all([tempWorkspace(),tempWorkspace()]);
+  const launch = async (task:string, repoPath:string, autoApprovePlan=false) =>
+    (await post(baseUrl,"runs",{task,repoPath,autoApprovePlan,dryRunScenario:"approve"})).json();
+  const first = await launch("first",a);
+  const second = await launch("second",a,true);
+  const third = await launch("third",a,true);
+  const other = await launch("independent",b);
+  await waitForRunStatus(baseUrl,first.threadId,["paused"]);
+  await waitForRunStatus(baseUrl,other.threadId,["paused"]);
+  await waitForRunStatus(baseUrl,second.threadId,["queued"]);
+  await waitForRunStatus(baseUrl,third.threadId,["queued"]);
+  await post(baseUrl,"runs/"+first.threadId+"/resume",{action:"approve"});
+  await waitForRunStatus(baseUrl,third.threadId,["done"]);
+  await waitForRunStatus(baseUrl,second.threadId,["done"]);
+  await waitForRunStatus(baseUrl,other.threadId,["paused"]);
+});
+
+it("does not release a stopped worker until the subprocess exits", async () => {
+  const {createAdapters} = await import("../../src/adapters/factory.js");
+  const {baseUrl} = await startTestServer({
+    adapterFactory(config,options) {
+      const adapters = createAdapters(config,options);
+      adapters.codex.execute = async (_,signal) => {
+        await options.runner!({command:process.execPath, args:["-e","setInterval(() => {}, 1000)"],signal,timeoutMs:10000});
+        return {status:"COMPLETED",summary:"end",modifiedFiles:[]};
+      };
+      return adapters;
+    },
+  });
+  const {threadId} = await (await post(baseUrl,"runs",{task:"spawn",autoApprovePlan:true})).json();
+  let pid = 0;
+  await expect.poll(async () => {
+    pid = (await (await fetch(baseUrl+"/api/runs/"+threadId)).json()).childPid;
+    return pid;
+  },{timeout:5000}).toBeGreaterThan(0);
+  const stop = await post(baseUrl,"runs/"+threadId+"/stop");
+  expect((await stop.json()).status).toBe("stopping");
+  await waitForRunStatus(baseUrl,threadId,["stopped"]);
+  expect(() => process.kill(pid,0)).toThrow();
+});
+
+it("R5 blocks recovery with changed HEAD, missing baseline or live child",async()=>{
+  const {execFileSync}=await import("node:child_process");
+  const {inspectRecovery}=await import("../../src/server/recovery.js");
+  const {workspaceKey}=await import("../../src/server/runQueue.js");
+  const {WorkspaceGuard}=await import("../../src/verify/workspaceGuard.js");
+  const repoPath=await tempWorkspace();
+  execFileSync("git",["init","-q",repoPath]);
+  const baseline=await new WorkspaceGuard().captureBaseline(repoPath);
+  const run={repoPath,queueId:await workspaceKey(repoPath,false),task:"Test",dryRun:false,
+    activeNode:"codex_worker",state:{task:"Test",repoPath,plan:{allowedFiles:["example.ts"]}}} as import("../../src/server.js").RunSnapshot;
+  expect((await inspectRecovery(run,1000)).blocks.join()).toMatch(/baseline is missing/);
+  run.state.workspaceBaseline=baseline;
+  expect((await inspectRecovery({...run,childPid:process.pid},1000)).blocks.join()).toMatch(/process may still/);
+  execFileSync("git",["-C",repoPath,"-c","user.name=T","-c","user.email=t@example.com","commit","--allow-empty","-qm","new"]);
+  expect((await inspectRecovery(run,1000)).blocks.join()).toMatch(/HEAD changed/);
 });

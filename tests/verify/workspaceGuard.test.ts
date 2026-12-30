@@ -283,6 +283,7 @@ describe("DeterministicVerifier diff scoping, truncation, and fail-fast", () => 
     expect(outcome.verifyResult.passed).toBe(false);
     expect(outcome.verifyResult.outOfScopeFiles).toContain("outside.txt");
     expect(outcome.diff).toContain("export const sub = 1;");
+    expect(outcome.diff).not.toContain("dirty v2 overwritten");
   });
 
   it("reads only bounded prefix bytes of huge untracked files without buffering the whole file", async () => {
@@ -321,4 +322,16 @@ describe("DeterministicVerifier diff scoping, truncation, and fail-fast", () => 
     expect(bounded.buffer.length).toBe(64);
     expect(bounded.totalSize).toBe(Buffer.byteLength(largeContent, "utf8"));
   });
+});
+
+it("detects HEAD changes and differentiates new edits to an already dirty file", async () => {
+  const repo = await createTempGitRepo();
+  const guard = new WorkspaceGuard();
+  await writeFile(path.join(repo,"allowed.ts"),"earlier edits");
+  const before = await guard.captureBaseline(repo);
+  await writeFile(path.join(repo,"allowed.ts"),"new edits");
+  const changed = await guard.inspectChanges(repo,before,["allowed.ts"]);
+  expect(changed.current.entries["allowed.ts"]?.workingSha256).not.toBe(before.entries["allowed.ts"]?.workingSha256);
+  await git(repo,["commit","--allow-empty","-m","new HEAD"]);
+  expect((await guard.inspectChanges(repo,before,["allowed.ts"])).headChanged).toBe(true);
 });

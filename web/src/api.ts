@@ -19,6 +19,10 @@ export class ApiRequestError extends Error {
   }
 }
 
+export async function postEpic(url:string,data:unknown) {
+  return handleJson<unknown>(await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)}));
+}
+
 async function handleJson<T>(res: Response): Promise<T> {
   const data = (await res.json()) as Record<string, unknown>;
   if (!res.ok) {
@@ -66,12 +70,23 @@ export async function inspectWorkspaceApi(
   return handleJson<WorkspaceInspection>(res);
 }
 
-export async function fetchRuns(): Promise<RunSnapshot[]> {
-  const res = await fetch("/api/runs");
+export async function fetchRuns(query=""): Promise<RunSnapshot[]> {
+  const res = await fetch("/api/runs"+query);
   const data = await handleJson<{ runs: RunSnapshot[] }>(res);
   return data.runs;
 }
 
+export async function deleteHistory(id:string){
+  return handleJson(await fetch("/api/runs/"+encodeURIComponent(id)+"/history",{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:id})}));
+}
+export interface Usage {
+ calls:number;agentMs:number;verifyMs:number;integrationMs:number;queueMs:number;waitMs:number;
+ tokenSamples:number;costSamples:number;tokens:number|null;costUsd:number|null;
+}
+export const reportPath=(id:string)=>"/api/runs/"+encodeURIComponent(id)+"/report";
+export async function fetchUsage(id:string){
+ return handleJson<{usage:Usage;epic?:Usage}>(await fetch(reportPath(id)));
+}
 export async function createRun(
   payload: CreateRunPayload
 ): Promise<{ threadId: string; run: RunSnapshot }> {
@@ -81,6 +96,10 @@ export async function createRun(
     body: JSON.stringify(payload),
   });
   return handleJson<{ threadId: string; run: RunSnapshot }>(res);
+}
+
+export async function removeTaskTree(threadId:string) {
+ return handleJson(await fetch("/api/runs/"+encodeURIComponent(threadId)+"/cleanup",{method:"POST"}));
 }
 
 export async function fetchRun(threadId: string): Promise<RunSnapshot> {
@@ -153,4 +172,38 @@ export function subscribeRunEvents(
   return () => {
     source.close();
   };
+}
+
+export async function resumeQueue(queueId: string) {
+  return handleJson(await fetch(`/api/queues/${queueId}/resume`, {method: "POST"}));
+}
+
+type RunUpdate = Pick<RunSnapshot, "threadId" | "queueId" | "queuePaused" | "runStatus" | "activeNode" | "updatedAt">;
+
+export function subscribeQueues(onUpdate: (change: RunUpdate) => void, onConnect: () => void) {
+  const events = new EventSource("/api/queues/events");
+  events.addEventListener("ready", onConnect);
+  events.onmessage = event => onUpdate(JSON.parse(event.data));
+  return () => events.close();
+}
+
+export interface RecoveryPreview {
+  token: string;
+  files: string[];
+  untracked: string[];
+  iterationFiles: string[];
+  blocks: string[];
+  diff: string;
+  node: string | null;
+  iteration: number;
+}
+
+export async function inspectRecovery(id: string) {
+  return handleJson<RecoveryPreview>(await fetch(`/api/runs/${encodeURIComponent(id)}/recovery`, { cache: "no-store" }));
+}
+
+export async function confirmRecovery(id: string, token: string) {
+  return handleJson(await fetch(`/api/runs/${encodeURIComponent(id)}/recovery`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }),
+  }));
 }

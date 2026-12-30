@@ -510,3 +510,20 @@ describe("Workflow StateGraph integration tests", () => {
     expect(reviewerReviews).toBe(1);
   });
 });
+
+it("never calls Codex when the pre-write checkpoint cannot be saved", async () => {
+  class BrokenSaver extends MemorySaver {
+    override async put(...args: Parameters<MemorySaver["put"]>) {
+      if (args[1].channel_values.workspaceBaseline) throw new Error("disk full");
+      return super.put(...args);
+    }
+  }
+  const codex = new MockCodexAdapter();
+  const graph = createWorkflowGraph({
+    agy: new MockAgyAdapter(), codex, verifier: new MockVerifier(),
+    checkpointer:new BrokenSaver(),logger:silentLogger,
+  });
+  await expect(graph.invoke({task:"disk failure",repoPath:process.cwd(),autoApprovePlan:true},
+    {configurable:{thread_id:"write-failure"},durability:"sync"})).rejects.toThrow(/disk full/);
+  expect(codex.calls).toHaveLength(0);
+});

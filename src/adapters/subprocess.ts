@@ -18,6 +18,7 @@ export interface SubprocessOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   maxOutputBytes?: number;
+  onSpawn?: (pid: number) => void;
 }
 
 export interface SubprocessResult {
@@ -305,6 +306,7 @@ export async function runSubprocess(
   const startedAt = performance.now();
   const env = options.env ?? process.env;
   const resolved = await resolveExecutable(options.command, env);
+  options.signal?.throwIfAborted();
   const maxOutputBytes = options.maxOutputBytes ?? 2 * 1024 * 1024;
 
   return new Promise<SubprocessResult>((resolve, reject) => {
@@ -355,6 +357,7 @@ export async function runSubprocess(
     const triggerTerminate = () => {
       if (child.pid !== undefined) {
         void killProcessTree(child.pid).finally(() => {
+          if (settled || options.onSpawn) return;
           forceCloseTimer = setTimeout(() => finalize(null), 3000);
           forceCloseTimer.unref();
         });
@@ -428,6 +431,16 @@ export async function runSubprocess(
     child.on("close", (code) => {
       finalize(code);
     });
+
+    if (child.pid && options.onSpawn) {
+      try {
+        options.onSpawn(child.pid);
+      } catch (err) {
+        triggerTerminate();
+        child.once("exit", () => reject(err));
+        return;
+      }
+    }
 
     if (options.stdin !== undefined && child.stdin) {
       // Absorb EPIPE / broken pipe when the child exits before reading all of stdin

@@ -8,7 +8,7 @@ export function normalizeRelativeRepoPath(input: string): string {
 
   if (/[*?]/.test(trimmed)) {
     throw new Error(
-      `Glob characters (*, ?) are not allowed in allowedFiles: "${input}"`
+      `Glob characters (*, ?) are not allowed in allowedFiles: "${input}"`,
     );
   }
 
@@ -18,7 +18,7 @@ export function normalizeRelativeRepoPath(input: string): string {
     /^[A-Za-z]:/.test(trimmed)
   ) {
     throw new Error(
-      `Absolute paths are not allowed in allowedFiles: "${input}"`
+      `Absolute paths are not allowed in allowedFiles: "${input}"`,
     );
   }
 
@@ -41,12 +41,12 @@ export function normalizeRelativeRepoPath(input: string): string {
   for (const segment of segments) {
     if (segment === "..") {
       throw new Error(
-        `Parent traversal ("..") is not allowed in allowedFiles: "${input}"`
+        `Parent traversal ("..") is not allowed in allowedFiles: "${input}"`,
       );
     }
     if (segment === ".") {
       throw new Error(
-        `Unnormalized "." segment is not allowed in allowedFiles: "${input}"`
+        `Unnormalized "." segment is not allowed in allowedFiles: "${input}"`,
       );
     }
   }
@@ -71,7 +71,7 @@ export const AllowedFilePathSchema = z
 
 export function mergeAllowedFiles(
   existing: readonly string[],
-  additions: readonly string[]
+  additions: readonly string[],
 ): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -91,10 +91,13 @@ export function mergeAllowedFiles(
 
 export const WorkflowStatusSchema = z.enum([
   "PLANNING",
+  "RULES_CHANGED",
   "AWAITING_APPROVAL",
   "CODING",
   "VERIFYING",
   "REVIEWING",
+  "AWAITING_FINAL",
+  "INTEGRATING",
   "DONE",
   "FAILED",
 ]);
@@ -114,7 +117,65 @@ export const CodexExecutionSchema = z.object({
 });
 export type CodexExecution = z.infer<typeof CodexExecutionSchema>;
 
+export const GatesSchema = z
+  .object({
+    checks: z
+      .array(
+        z
+          .object({
+            name: z.string().trim().min(1),
+            command: z.string().trim().min(1),
+            criteria: z.array(z.number().int().positive()).optional(),
+            paths: z.array(z.string().trim().min(1)).optional(),
+          })
+          .strict(),
+      )
+      .max(30),
+    manual: z.array(z.number().int().positive()).default([]),
+  })
+  .strict()
+  .refine(
+    (v) => new Set(v.checks.map((c) => c.name)).size === v.checks.length,
+    "Duplicate check name",
+  );
+export type Gates = z.infer<typeof GatesSchema>;
+export const FinalDecision = z.object({
+  version:z.string().min(1),action:z.enum(["integrate","reject","revise","recheck"]),note:z.string().trim().max(4000).optional()
+}).refine(d=>d.action!=="revise"||!!d.note,"Describe requested changes");
+export const QualityDecision = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("confirm"),
+    version: z.string().min(1),
+    note: z.string().trim().min(1).max(4000),
+  }),
+  z.object({ action: z.literal("recheck") }),
+  z.object({ action: z.literal("abort") }),
+]);
+export const EvidenceSchema = z.object({
+  workspace: z.string(),
+  version: z.string(),
+  block: z.string().optional(),
+  note: z.string().optional(),
+  criteria: z.array(
+    z.object({
+      id: z.string(),
+      text: z.string(),
+      manual: z.boolean(),
+      checks: z.array(z.string()),
+    }),
+  ),
+  checks: z.array(
+    z.object({
+      name: z.string(),
+      status: z.enum(["pending", "passed", "failed", "not applicable"]),
+      durationMs: z.number(),
+      detail: z.string(),
+    }),
+  ),
+});
+export type Evidence = z.infer<typeof EvidenceSchema>;
 export const VerifyResultSchema = z.object({
+  evidence: EvidenceSchema.optional(),
   passed: z.boolean(),
   exitCode: z.number().int(),
   summary: z.string(),
@@ -128,7 +189,8 @@ export const ReviewSchema = z.object({
   issues: z.array(z.string()),
   instructions: z.string(),
 });
-export type Review = z.infer<typeof ReviewSchema>;
+export const PartReviewSchema = ReviewSchema.extend({partId:z.string().min(1)});
+export type Review = z.infer<typeof ReviewSchema> & {partId?:string};
 
 export const HistoryEntrySchema = z.object({
   timestamp: z.string(),
@@ -143,6 +205,7 @@ export type HistoryEntry = z.infer<typeof HistoryEntrySchema>;
 
 export const WorkspaceFileEntrySchema = z.object({
   statusCode: z.string(),
+  origPath: z.string().optional(),
   exists: z.boolean(),
   workingSha256: z.string().nullable(),
   stagedBlobHash: z.string().nullable(),

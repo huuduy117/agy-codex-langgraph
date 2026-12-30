@@ -114,6 +114,7 @@ export function createAdapters(
   const verifier =
     options.realVerifier ??
     new DeterministicVerifier({
+      gates:config.gates,
       verifyCommands: config.verifyCommands,
       verifyTimeoutMs: config.verifyTimeoutMs,
       maxDiffChars: config.maxDiffChars,

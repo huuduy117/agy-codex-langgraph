@@ -1,3 +1,4 @@
+import {rulesPrompt} from "../nodes/projectRules.js";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { CodexSandboxMode } from "../config/env.js";
@@ -59,6 +60,7 @@ function buildCodexPrompt(
     "",
     "=== TASK ===",
     input.task,
+    rulesPrompt(input.rules),
     "",
     "=== PLAN STEPS ===",
     input.plan.steps.map((s, i) => `${i + 1}. ${s}`).join("\n"),
