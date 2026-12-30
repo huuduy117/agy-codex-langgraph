@@ -143,3 +143,34 @@ it("5H/I SQLite keeps test hashes, CI identity and targeted retry count",()=>fix
    expect(codex.calls).toHaveLength(2);
  }finally{store.saver.db.close();}
 }));
+
+it("6I requires a concrete CI failure before a focused retry, then new green evidence",()=>fixture(async(root,git,v)=>{
+ const codex=new MockCodexAdapter({onExecute:async input=>{
+   const name=input.phase==="tests"?"x.test.ts":"x.ts";
+   await writeFile(path.join(root,name),name+input.iteration);
+   return {status:"COMPLETED",modifiedFiles:[name],summary:"changed"};
+ }});
+ const graph=createWorkflowGraph({agy:new MockAgyAdapter({scenario:"approve",onPlan:()=>plan}),
+   codex,verifier:v,offload:true,repoContextCollector:async()=>""});
+ const config={configurable:{thread_id:"6I"},recursionLimit:100};
+ const first=await graph.invoke({task:"x",repoPath:root,autoApprovePlan:true,maxIterations:1},config);
+ const base=git("rev-parse","HEAD");
+ const sha=git("commit-tree",first.ci!.tree,"-p",base,"-m","first");
+ const failed={action:"failed",version:first.ci!.version,sha,url:"https://ci.example/job/1",confirmed:true};
+ expect(CiChoice.safeParse(failed).success).toBe(false);
+ const log="AssertionError: expected export to be true";
+ const resume=(choice:object)=>graph.invoke(new Command({resume:choice}),config);
+ const stop=await resume({...failed,log});
+ expect(stop.ci?.status).toBe("failed");
+ expect(codex.calls).toHaveLength(2);
+ const retry=await resume({action:"continue",instructions:"Fix reported assertion",extraIterations:1});
+ expect(codex.calls.at(-1)?.reviewFeedback?.instructions).toContain(log);
+ expect(retry.ci?.status).toBe("awaiting_ci");
+ expect(retry.ci?.version).not.toBe(first.ci!.version);
+ const fresh=git("commit-tree",retry.ci!.tree,"-p",base,"-m","second");
+ expect(fresh).not.toBe(sha);
+ const done=await resume({action:"passed",sha:fresh,version:retry.ci!.version,url:"https://ci.example/job/2",confirmed:true,
+   proof:{base,testHash:first.tdd!.hash,green:true,red:"assertion"}});
+ expect(done.status).toBe("DONE");
+ expect(done.ci?.sha).toBe(fresh);
+}));

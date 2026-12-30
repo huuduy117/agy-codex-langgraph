@@ -152,6 +152,7 @@ export interface WorkflowServerOptions {
   staticDir?: string;
   modelCatalogRunner?: SubprocessRunnerFn;
   codexConfigPath?: string;
+  offloadFixture?:boolean;
   adapterFactory?: (
     config: EnvConfig,
     options: CreateAdaptersOptions
@@ -506,9 +507,10 @@ export async function createWorkflowServer(
     if(!s.workspaceBaseline&&interview.context!==await collectRepoContext(s.repoPath,runSubprocess,s.task))
       throw Error("Context changed. Review requirements again.");
   }
+  const offloadEnabled=!options.adapterFactory||!!options.offloadFixture;
   function createSession(snapshot: RunSnapshot): RunSession {
     const { stepDelayMs, dryRun, dryRunScenario, verifyCommands, codexSandbox, agentTimeoutMs } = snapshot;
-    const offload=!dryRun && !options.adapterFactory;
+    const offload=!dryRun && offloadEnabled;
     const agent = ({ model, effort }: ResolvedAgentSetting) => ({
       model: model ?? undefined, effort: effort ?? undefined,
     });
@@ -638,15 +640,15 @@ export async function createWorkflowServer(
       const repoPath=path.join(c.dir,path.relative(tree.dir,tree.cwd));
       const checks=envConfig.gates!.checks.map(({name,command})=>({name,command}));
       if(envConfig.epicCheck)checks.push({name:"Epic",command:envConfig.epicCheck});
-      const verifier=new DeterministicVerifier({...envConfig,offload:!options.adapterFactory,gates:{checks,manual:[]}},session.runner);
+      const verifier=new DeterministicVerifier({...envConfig,offload:offloadEnabled,gates:{checks,manual:[]}},session.runner);
       const baseline=await verifier.captureBaseline(repoPath);
       if(baseline.headCommit!==sha||Object.keys(baseline.entries).length||await gitAt(tree.root,"rev-parse","HEAD")!==sha)throw Error("Epic candidate changed.");
       for(const member of members)await gitAt(tree.root,"merge-base","--is-ancestor",member.snapshot.state.integration!.integrated!,sha);
       const {verifyResult}=await verifier.verify({repoPath,baseline,iteration:1,plan:{steps:["Verify Epic"],acceptanceCriteria:["All Epic checks"],allowedFiles:m.files}});
       if(await gitAt(tree.root,"rev-parse","HEAD")!==sha)throw Error("Target changed during Epic verification");
-      if(!options.adapterFactory && (run.state.ci?.status!=="passed"||run.state.ci.sha!==sha||!run.state.ci.epicUrl||run.state.ci.epicUrl===run.state.ci.url))
+      if(offloadEnabled && (run.state.ci?.status!=="passed"||run.state.ci.sha!==sha||!run.state.ci.epicUrl||run.state.ci.epicUrl===run.state.ci.url))
         throw Error("Missing CI evidence for integrated Epic");
-      m.overall={sha,passed:verifyResult.passed,summary:options.adapterFactory?verifyResult.summary:"Manual CI confirmation for integrated Epic "+sha};
+      m.overall={sha,passed:verifyResult.passed,summary:!offloadEnabled?verifyResult.summary:"Manual CI confirmation for integrated Epic "+sha};
     }catch(error){m.overall={sha,passed:false,summary:redactLog(String(error))};}
     if(!m.overall.passed)run.queuePaused=true;
   }

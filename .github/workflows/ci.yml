@@ -64,3 +64,4 @@ jobs:
             dist/question.png
             dist/specification.png
             dist/handoff.png
+            dist/ci-integrated.png

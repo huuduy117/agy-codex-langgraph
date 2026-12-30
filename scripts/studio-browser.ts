@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createAdapters } from "../src/adapters/factory.js";
 import { MockAgyAdapter } from "../src/adapters/mockAdapters.js";
+import {exerciseHandoff} from "./studio-handoff.js";
 import {exerciseBudget} from "./studio-budget.js";
 import {exerciseClarification} from "./studio-clarification.js";
 import {startLoad} from "./studio-load.js";
@@ -204,6 +205,7 @@ try {
   await exerciseRules(page,dir);
   await exerciseBudget(page,dir);
   await exerciseClarification(browser);
+  await exerciseHandoff(browser,dir);
   assert.deepEqual(errors, []);
   console.log("Studio browser checks passed");
 } catch (e) { await page.screenshot({path:"dist/error.png"}); throw e; } finally {

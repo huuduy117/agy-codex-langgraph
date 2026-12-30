@@ -702,3 +702,24 @@ it("5C upgrades a copy of a pre-interview run without spending clarification cal
   expect(done.state.clarification??null).toBeNull();
   expect(done.metrics.events.map((e:{node:string})=>e.node)).not.toContain("clarification");
 });
+
+it("6F changes the default only for new runs and preserves a pending answer across rollback",async()=>{
+ const databasePath=path.join(await tempWorkspace(),"rollback.db");
+ const options=(mode:string)=>({databasePath,envConfig:loadEnvConfig({STUDIO_CLARIFICATION_MODE:mode})});
+ let {baseUrl}=await startTestServer(options("always"));
+ const create=async()=> (await post(baseUrl,"runs",{task:"Ask before implementing",repoPath:await tempWorkspace(),
+   dryRun:true,dryRunScenario:"approve",autoApprovePlan:true})).json();
+ const {threadId}=await create();
+ const q=(await waitForRunStatus(baseUrl,threadId,["paused"])).pendingInterrupt as any;
+ ({baseUrl}=await restart(options("off")));
+ const second=await create();
+ const complete=await waitForRunStatus(baseUrl,second.threadId,["done"]) as any;
+ expect(complete.state.clarification??null).toBeNull();
+ ({baseUrl}=await restart(options("always")));
+ const pending=await waitForRunStatus(baseUrl,threadId,["paused"]) as any;
+ expect(pending.pendingInterrupt).toEqual(q);
+ expect(pending.metrics.events).toHaveLength(2);
+ expect((await post(baseUrl,"runs/"+threadId+"/resume",{action:"answer",questionId:q.questionId,revision:q.revision,text:"Confirmed"})).status).toBe(202);
+ const done=await waitForRunStatus(baseUrl,threadId,["done"]) as any;
+ expect(done.state.clarification.decisions[0].text).toBe("Confirmed");
+});
