@@ -1,0 +1,50 @@
+name: Verification
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, format, types-build, tests, studio]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Identify checked commit
+        run: git rev-parse HEAD >> "$GITHUB_STEP_SUMMARY"
+      - run: npm ci
+      - run: npm ci --prefix web
+        if: matrix.check == 'types-build' || matrix.check == 'studio'
+      - name: Lint source and tests
+        if: matrix.check == 'lint'
+        run: npm exec --yes --package=@biomejs/biome@2.3.11 -- biome lint --only=correctness --max-diagnostics=30 src scripts tests web/src
+      - name: Check whitespace and final newlines
+        if: matrix.check == 'format'
+        run: git ls-files -z -- '*.ts' '*.tsx' '*.css' '*.yml' | xargs -0 npm exec --yes --package=editorconfig-checker@6.0.0 -- editorconfig-checker
+      - name: Typecheck and build
+        if: matrix.check == 'types-build'
+        run: |
+          npm run typecheck
+          npm run build
+          npm run ui:build
+      - name: Full suite including adapters and mock CLI
+        if: matrix.check == 'tests'
+        run: |
+          npm test -- --reporter=dot --maxWorkers=4
+          npm run dry-run -- --auto-approve --dry-run-scenario revise --task Check
+      - name: Studio regression on Chrome
+        if: matrix.check == 'studio'
+        env:
+          BROWSER_CHANNEL: chrome
+        run: |
+          npm run ui:build
+          npm run test:studio
