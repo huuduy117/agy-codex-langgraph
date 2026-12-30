@@ -17,6 +17,7 @@ export async function collectRepoContext(
 }
 
 export interface AgyPlannerNodeDeps {
+  draft?:boolean;
   criteria?: string[];
   agy: AgyAdapter;
   logger: WorkflowLogger;
@@ -42,7 +43,7 @@ export function createAgyPlannerNode(deps: AgyPlannerNodeDeps) {
         : await deps.repoContextCollector!(state.repoPath, state.task));
       const rawPlan = await deps.agy.plan(
         {
-          task: taskWithSpec(state),
+          task: (deps.draft?"Plan independently integrable tasks, one per step. ":"")+taskWithSpec(state),
           rules:state.rules,
           repoPath: state.repoPath,
           repoContext,
@@ -58,10 +59,10 @@ export function createAgyPlannerNode(deps: AgyPlannerNodeDeps) {
         update: {
           plan,
           impact,
-          status: "AWAITING_APPROVAL",
+          status: deps.draft?"DONE":"AWAITING_APPROVAL",
         },
         summary: `Planned ${plan.steps.length} step(s) across ${plan.allowedFiles.length} allowed file(s)`,
-        routeTo: "human_plan_gate",
+        routeTo: deps.draft?"done":"human_plan_gate",
       };
     },
   );

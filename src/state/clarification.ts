@@ -38,7 +38,7 @@ type Decision={id:string;question:Pending;text:string;answeredBy:"user"|"subagen
 export type TaskSpec=z.infer<typeof Spec> & {version:number;revision:number;contextFingerprint:string;
   decisions:Decision[];verification:string[]};
 export interface Interview {
-  context?:string;skipReason?:string;block?:string;blockId?:string;
+  stamp?:string;context?:string;skipReason?:string;block?:string;blockId?:string;
   mode:z.infer<typeof Mode>;limit:number;rounds:number;revision:number;contextFingerprint:string;
   pending:Pending|null;decisions:Decision[];specs:TaskSpec[];
   history:{revision:number;decisions:Decision[]}[];

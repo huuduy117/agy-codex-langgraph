@@ -579,7 +579,7 @@ function RecoveryCard({ run, onStopRun, details, onToggleDetails }: Pick<StudioP
     setError("");
     try {
       if (confirm && preview) {
-        await confirmRecovery(run.threadId, preview.token);
+        await confirmRecovery(run.threadId, preview.token,preview.uncertainAttempt);
         if (details) onToggleDetails();
       } else {
         if (!details) onToggleDetails();
@@ -602,6 +602,7 @@ function RecoveryCard({ run, onStopRun, details, onToggleDetails }: Pick<StudioP
       <span>Diff against Git HEAD. Pre-existing edits may be included. Files outside the plan are omitted.</span>
       <pre className="code-block">{preview.diff || "No diff available"}</pre>
     </div>}
+    {preview?.uncertainAttempt && <div role="alert" className="hitl-error">Request {preview.uncertainAttempt} has no recorded outcome. Resuming confirms a retry and may incur another charge.</div>}
     {preview?.blocks.map(block => <div key={block} className="hitl-error">{block}</div>)}
     {error && <div role="alert" className="hitl-error">{error}</div>}
     <div className="hitl-actions">

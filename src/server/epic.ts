@@ -8,6 +8,7 @@ const text = z.string().trim().min(1).max(4000);
 export const EpicSchema = z
   .object({
     id: key,
+    parent:z.object({threadId:z.string().uuid(),revision:z.number().int().positive()}).strict().optional(),
     slots: z.union([z.literal(1), z.literal(2)]).default(1),
     criteria: z.array(text).min(1).max(100),
     tasks: z
@@ -62,6 +63,7 @@ export interface Membership extends Omit<
   "task" | "criteria"
 > {
   id: string;
+  parent?:Epic["parent"];
   title: string;
   target: string;
   version: string;
@@ -117,6 +119,7 @@ export function expandEpic(seed: RunSnapshot, plan: Epic, target: string) {
         logs: [],
         epic: {
           id: plan.id,
+          parent:plan.parent,
           key,
           title: seed.task,
           slots: plan.slots,

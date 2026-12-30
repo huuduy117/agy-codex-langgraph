@@ -20,7 +20,7 @@ export class ApiRequestError extends Error {
 }
 
 export async function postEpic(url:string,data:unknown) {
-  return handleJson<unknown>(await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)}));
+  return handleJson<Record<string,unknown>>(await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)}));
 }
 
 async function handleJson<T>(res: Response): Promise<T> {
@@ -195,6 +195,7 @@ export function subscribeQueues(onUpdate: (change: RunUpdate) => void, onConnect
 }
 
 export interface RecoveryPreview {
+  uncertainAttempt?:string;
   token: string;
   files: string[];
   untracked: string[];
@@ -209,8 +210,8 @@ export async function inspectRecovery(id: string) {
   return handleJson<RecoveryPreview>(await fetch(`/api/runs/${encodeURIComponent(id)}/recovery`, { cache: "no-store" }));
 }
 
-export async function confirmRecovery(id: string, token: string) {
+export async function confirmRecovery(id: string, token: string,retryAttempt?:string) {
   return handleJson(await fetch(`/api/runs/${encodeURIComponent(id)}/recovery`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }),
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token,retryAttempt }),
   }));
 }

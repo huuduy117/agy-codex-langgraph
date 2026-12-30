@@ -39,6 +39,8 @@ import {
 export interface WorkflowGraphDeps {
   offload?:boolean;
   ciChecks?:string[];
+  draft?:boolean;
+  stamp?:(repo:string)=>Promise<string>;
   interview?:{mode:Interview["mode"];limit:number};
   meter?:import("../observability/metrics.js").Meter;
   rules?: RulesOptions;
@@ -109,6 +111,7 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
     .addNode(
       "agy_planner",
       createAgyPlannerNode({
+        draft:deps.draft,
         agy: deps.agy,
         criteria: deps.epic?.criteria,
         logger,
@@ -228,7 +231,7 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
           : "final_gate",
     )
     .addEdge(START, deps.rules ? "project_rules" : entry)
-    .addEdge("agy_planner", "human_plan_gate")
+    .addConditionalEdges("agy_planner",()=>deps.draft?END:"human_plan_gate")
     .addConditionalEdges(
       "human_plan_gate",
       (s) =>

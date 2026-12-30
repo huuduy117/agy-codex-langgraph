@@ -359,6 +359,8 @@ export async function integrate(
 ): Promise<WorkflowStateUpdate> {
   const c = state.integration!,
     tree = options.tree();
+  if(state.ci&&(state.ci.status!=="passed"||state.ci.sha!==c.sha||state.ci.base!==c.base))
+    throw Error("CI evidence does not match integration candidate");
   const git = (...args: string[]) => gitAt(tree.root, ...args);
   // A Git ref keeps the per-branch lock and the candidate alive across crashes.
   const lock =

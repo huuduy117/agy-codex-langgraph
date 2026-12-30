@@ -21,6 +21,7 @@ export class RunStore {
         "CREATE TABLE IF NOT EXISTS studio_runs (id TEXT PRIMARY KEY, snapshot TEXT NOT NULL)",
       );
       db.exec(`
+       CREATE TABLE IF NOT EXISTS model_results (thread TEXT, request TEXT, attempt TEXT, result TEXT NOT NULL, PRIMARY KEY(thread, request));
        CREATE INDEX IF NOT EXISTS studio_created ON studio_runs(json_extract(snapshot,'$.createdAt'));
        CREATE INDEX IF NOT EXISTS studio_queue_created ON studio_runs(json_extract(snapshot,'$.queueId'),json_extract(snapshot,'$.createdAt'));
        CREATE INDEX IF NOT EXISTS studio_status ON studio_runs(json_extract(snapshot,'$.runStatus'));
@@ -56,19 +57,35 @@ export class RunStore {
       ORDER BY json_extract(snapshot,'$.createdAt') DESC,rowid DESC LIMIT ? OFFSET ?`;
     return this.saver.db.prepare(sql).pluck().all(before??"9999",...(queue?[queue]:[]),limit,offset).map(j=>JSON.parse(String(j)));
   }
+  results(thread:string){
+    const db=this.saver.db;
+    return {
+      get(request:string){
+        const value=db.prepare("SELECT result FROM model_results WHERE thread=? AND request=?").pluck().get(thread,request);
+        return value===undefined?undefined:JSON.parse(String(value));
+      },
+      put(request:string,attempt:string,result:unknown,save:()=>void){
+        db.transaction(()=>{
+          db.prepare("INSERT INTO model_results VALUES (?,?,?,?)").run(thread,request,attempt,JSON.stringify(result));
+          save();
+        })();
+      }
+    };
+  }
   removeHistory(id:string){
     const db=this.saver.db;
     db.transaction(()=>{
       for(const table of ["writes","checkpoints"])if(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)){
         db.prepare("DELETE FROM "+table+" WHERE thread_id=?").run(id);
       }
+      db.prepare("DELETE FROM model_results WHERE thread=?").run(id);
       db.prepare("DELETE FROM studio_runs WHERE id=?").run(id);
     })();
   }
   load(activeOnly=false): RunSnapshot[] {
     const records = this.saver.db
       .prepare("SELECT snapshot FROM studio_runs "+(activeOnly?
-        "WHERE json_extract(snapshot,'$.runStatus') NOT IN ('done','failed','stopped') OR json_extract(snapshot,'$.queuePaused')=1 OR json_extract(snapshot,'$.epic.id') IS NOT NULL ":"")+"ORDER BY rowid")
+        "WHERE json_extract(snapshot,'$.runStatus') NOT IN ('done','failed','stopped') OR json_extract(snapshot,'$.queuePaused')=1 OR json_extract(snapshot,'$.draftEpic')=1 OR json_extract(snapshot,'$.epic.id') IS NOT NULL ":"")+"ORDER BY rowid")
       .pluck()
       .all();
     return records.map((json) => JSON.parse(String(json)));

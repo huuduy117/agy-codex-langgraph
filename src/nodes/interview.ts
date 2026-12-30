@@ -38,7 +38,8 @@ export function interviewSteps(deps:WorkflowGraphDeps){
       const {mode,limit}=deps.interview!;
       const impact=deps.repoContextCollector?null:await analyzeImpact(s.repoPath,s.task,runSubprocess,undefined,c.signal);
       const context=impact?formatImpact(impact):await deps.repoContextCollector!(s.repoPath,s.task);
-      const fingerprint=createHash("sha256").update(JSON.stringify([s.task,context,s.rules?.version])).digest("hex");
+      const stamp=await deps.stamp?.(s.repoPath);
+      const fingerprint=createHash("sha256").update(JSON.stringify([s.task,context,s.rules?.version,stamp])).digest("hex");
       const old=s.clarification;
       const fresh=startInterview(mode,limit,fingerprint);
       if(old){
@@ -50,7 +51,7 @@ export function interviewSteps(deps:WorkflowGraphDeps){
       const clear=mode==="auto" && !impact?.requiresReview &&
         /\b[\w./-]+\.(md|txt|css)\b/i.test(s.task) && /^(Acceptance|AC|Nghiệm thu):\s*\S/im.test(s.task) &&
         !/permission|access|security|migration|delete|quyền|xóa|dữ liệu/i.test(s.task);
-      return {impact,clarification:{...fresh,context,skipReason:clear?"Explicit low-risk acceptance criterion":undefined}};
+      return {impact,clarification:{...fresh,context,stamp,skipReason:clear?"Explicit low-risk acceptance criterion":undefined}};
     },
     async ask(s:WorkflowState,c:LangGraphRunnableConfig):Promise<WorkflowStateUpdate>{
       const current=s.clarification!;

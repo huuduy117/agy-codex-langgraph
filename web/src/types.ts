@@ -245,6 +245,7 @@ export interface VisitedEdge {
 export interface RunSnapshot {
   interview?:{mode:ClarificationMode;limit:number};
   queueHold?:boolean;
+  proposal?:unknown;
   epic?:{id:string;version:string;title:string;target:string;key:string;depends:string[];files:string[];resources:string[];criteria:string[];replacedBy?:string;replaces?:string;slots:number;overall?:{sha:string;passed:boolean;summary:string}};
   worktree?:{branch:string;dir:string;base:string;target:string;cwd:string;ready:boolean;bytes?:number;removed?:boolean};
   queueId: string;

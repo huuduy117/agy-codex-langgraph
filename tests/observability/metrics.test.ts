@@ -37,3 +37,13 @@ it("counts a schema retry as a separate attempt and stops at the Epic cap",async
  expect(report([a,b])).toMatchObject({calls:2,tokens:24,costUsd:0.002,failures:1});
  expect(new Meter(b,{epic:{calls:2}},()=>[a,b]).blocked()).toMatch(/epic calls/i);
 });
+
+it("5F reserves the last Epic call before another child can send",async()=>{
+ const group:Metrics[]=[{events:[]},{events:[]}];
+ const meters=group.map(data=>new Meter(data,{epic:{calls:1}},()=>group));
+ let sent=0;
+ const attempts=await Promise.allSettled(meters.map(m=>m.measure("clarification",0,async()=>++sent)));
+ expect(sent).toBe(1);
+ expect(attempts.map(r=>r.status)).toEqual(["fulfilled","rejected"]);
+ expect(report(group)).toMatchObject({calls:1,costUsd:null});
+});

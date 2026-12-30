@@ -546,7 +546,11 @@ it.each(["codex_worker", "verify_node"])("requires a fresh review after restart 
   expect((await post(baseUrl,endpoint,invalid)).status).toBe(409);
   await unlink(outside);
   const fresh = await inspect();
-  const confirm = () => post(baseUrl,endpoint,{token:fresh.token});
+  if(node==="codex_worker"){
+    expect(fresh.uncertainAttempt).toBeTruthy();
+    expect((await post(baseUrl,endpoint,{token:fresh.token})).status).toBe(409);
+  }
+  const confirm = () => post(baseUrl,endpoint,{token:fresh.token,retryAttempt:fresh.uncertainAttempt});
   expect((await Promise.all([confirm(),confirm()])).map(r => r.status).sort()).toEqual([202,409]);
   await waitForRunStatus(baseUrl,threadId,["done"]);
   expect(executions).toBe(node === "codex_worker" ? 2 : 1);
@@ -628,3 +632,46 @@ it("3E serializes two browser answers and rejects stale revisions", async () => 
   const done=await waitForRunStatus(srv.baseUrl,threadId,["done"]);
   expect(done.state.iteration).toBe(1);
 });
+
+it("5A/E/G recovers an Epic interview, seals the parent and charges the group once",async()=>{
+  const {integrationFixture}=await import("./integrationFixture.js");
+  const {RunStore}=await import("../../src/persistence/runStore.js");
+  const dir=await tempWorkspace();
+  const f=await integrationFixture(dir);
+  const options={databasePath:path.join(dir,"studio.db"),envConfig:loadEnvConfig({...f.env,AGY_MODE:"mock",CODEX_MODE:"mock"})};
+  let {baseUrl}=await startTestServer(options);
+  const seed={task:"Update a.ts",repoPath:f.root};
+  const off=await post(baseUrl,"epics/plan",seed);
+  expect(off.status).toBe(200);
+  expect((await off.json()).tasks.length).toBeGreaterThan(0);
+  const {threadId}=await (await post(baseUrl,"epics/plan",{...seed,clarificationMode:"always"})).json();
+  const endpoint="runs/"+threadId;
+  const q=(await waitForRunStatus(baseUrl,threadId,["paused"])).pendingInterrupt as any;
+  await servers.pop()!.close();
+  const store=new RunStore(options.databasePath);
+  const stale=store.get(threadId)!;
+  stale.state={};stale.pendingInterrupt=null;
+  store.save(stale);store.saver.db.close();
+  ({baseUrl}=await startTestServer(options));
+  const answer={action:"answer",revision:q.revision,questionId:q.questionId,text:"SENTINEL_opaque"};
+  expect((await post(baseUrl,endpoint+"/resume",answer)).status).toBe(202);
+  const done=await waitForRunStatus(baseUrl,threadId,["done"]) as any;
+  expect(done.state.iteration).toBe(0);
+  expect(done.proposal.criteria).toContain(answer.text);
+  expect(JSON.stringify(done.logs)).not.toContain(answer.text);
+  ({baseUrl}=await restart(options));
+  const report=await (await fetch(baseUrl+"/api/"+endpoint+"/report")).json();
+  expect(report).toMatchObject({questions:1,usage:{calls:4,costUsd:null}});
+  expect(JSON.stringify(report)).not.toContain(answer.text);
+  const input={...seed,dryRun:false,epic:done.proposal};
+  const first=await post(baseUrl,"runs",input);
+  expect(first.status).toBe(201);
+  const {threads}=await first.json();
+  expect(threads.length).toBeGreaterThan(1);
+  expect((await (await post(baseUrl,"runs",input)).json()).threads).toEqual(threads);
+  const child=await (await fetch(baseUrl+"/api/runs/"+threads[1])).json();
+  expect(child.epic.parent).toEqual({threadId,revision:q.revision});
+  expect(child.epic.criteria).toContain(answer.text);
+  input.epic.parent.revision++;
+  expect((await post(baseUrl,"runs",input)).status).toBe(409);
+},30000);

@@ -191,6 +191,7 @@ export async function exerciseRecovery(page: Page, tmp: string) {
       await view.click();
       await resume.waitFor();
       assert(await resume.isEnabled());
+      if(node==="codex_worker")await page.getByText(/Resuming confirms a retry/).waitFor();
       await writeFile(target, "export const invoice = 'reviewed'\n"+"// safe\n".repeat(13000)+"// LAST_SECTION");
       await resume.click();
       await page

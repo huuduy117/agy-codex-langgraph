@@ -1,9 +1,9 @@
-import { runSubprocess } from "./adapters/subprocess.js";
+import { resolveExecutable,runSubprocess } from "./adapters/subprocess.js";
 import {applyChoice,InterviewChoice,type InterviewInterrupt} from "./nodes/interview.js";
 import {Mode} from "./state/clarification.js";
-import {validateCi,type CiInterrupt} from "./nodes/offload.js";
+import {assertTestsFrozen,validateCi,type CiInterrupt} from "./nodes/offload.js";
 import {runTargeted,type Targeted} from "./verify/targeted.js";
-import {Meter,report,type Metrics,type BudgetInterrupt} from "./observability/metrics.js";
+import {Meter,uncertain,report,type Metrics,type BudgetInterrupt} from "./observability/metrics.js";
 import {recordTiming} from "./observability/logger.js";
 import {readRules,RulesDecision,type RulesInterrupt} from "./nodes/projectRules.js";
 import {EpicSchema,draftEpic,expandEpic,integrated,replacement,type Membership} from "./server/epic.js";
@@ -102,6 +102,8 @@ export interface ResolvedRunAgentConfigs {
 export interface RunSnapshot {
   metrics?:Metrics;
   graphVersion?:number;
+  draftEpic?:boolean;
+  proposal?:z.infer<typeof EpicSchema>;
   targeted?:Targeted;
   interview?:{mode:z.infer<typeof Mode>;limit:number};
   epic?:Membership;
@@ -475,6 +477,34 @@ export async function createWorkflowServer(
     for (const subscriber of subscribers) subscriber.write("data: " + message + "\n\n");
   }
 
+  function epicMetrics(run:RunSnapshot){
+    const id=run.epic?.parent?.threadId??run.threadId;
+    return localRuns(run.queueId).filter(({snapshot:s})=>s.threadId===id||s.epic?.parent?.threadId===id||
+      (run.epic&&s.epic?.version===run.epic.version)).map(s=>s.meter.data);
+  }
+  async function sourceStamp(repo:string){
+    let skill="fixture";
+    if(!options.adapterFactory&&envConfig.agyMode==="cli"){
+      const {executable,prefixArgs}=await resolveExecutable(envConfig.agyBin);
+      const file=await stat(prefixArgs[0]??executable);
+      skill=JSON.stringify([executable,prefixArgs,file.size,file.mtimeMs]);
+    }
+    return createHash("sha256").update(JSON.stringify([await gitAt(repo,"rev-parse","HEAD"),skill])).digest("hex");
+  }
+  async function checkResume(run:RunSnapshot){
+    const s=run.state as WorkflowState,interview=s.clarification;
+    if(run.dryRun)return;
+    if(s.tdd)await assertTestsFrozen(s.repoPath,s.tdd);
+    if(!interview)return;
+    if(run.policyHash!==policyHash || interview.stamp!==await sourceStamp(s.repoPath))
+      throw Error("HEAD or planner changed. Review requirements in a new run.");
+    if(envConfig.rulePolicies){
+      const rules=await readRules({source:run.repoPath,policies:envConfig.rulePolicies},s);
+      if(rules?.version!==s.rules?.version)throw Error("Project rules changed. Review requirements again.");
+    }
+    if(!s.workspaceBaseline&&interview.context!==await collectRepoContext(s.repoPath,runSubprocess,s.task))
+      throw Error("Context changed. Review requirements again.");
+  }
   function createSession(snapshot: RunSnapshot): RunSession {
     const { stepDelayMs, dryRun, dryRunScenario, verifyCommands, codexSandbox, agentTimeoutMs } = snapshot;
     const offload=!dryRun && !options.adapterFactory;
@@ -483,10 +513,10 @@ export async function createWorkflowServer(
     });
     const workers = new Set<Promise<unknown>>();
     const metrics=snapshot.metrics??={events:[]};
-    const group=()=>snapshot.epic?localRuns(snapshot.queueId).filter(s=>s.snapshot.epic?.version===snapshot.epic!.version).map(s=>s.meter.data):[metrics];
+    const group=()=>snapshot.epic||snapshot.draftEpic?epicMetrics(snapshot):[metrics];
     const meter=new Meter(metrics,envConfig.budget,group,()=>{if(!closing)store.save(snapshot)},Date.now,{
      agy_planner:snapshot.agentConfigs.agyPlanner.model,codex_worker:snapshot.agentConfigs.codexWorker.model,agy_reviewer:snapshot.agentConfigs.agyReviewer.model
-    });
+    },store.results(snapshot.threadId));
     const runner: SubprocessRunnerFn = meter.runner(async request => {
       session.abortController.signal.throwIfAborted();
       const work = runSubprocess({
@@ -572,6 +602,7 @@ export async function createWorkflowServer(
 
     const buildGraph=()=>createWorkflowGraph({meter,
       offload,ciChecks:[...(envConfig.gates?.checks.map(c=>c.name)??[]),...(snapshot.epic&&envConfig.epicCheck?["Epic"]:[])],
+      draft:snapshot.draftEpic,stamp:snapshot.dryRun?undefined:sourceStamp,
       interview:snapshot.interview,
       rules:!snapshot.dryRun&&envConfig.rulePolicies?{policies:envConfig.rulePolicies,source:snapshot.repoPath}:undefined,
       epic:snapshot.epic,
@@ -657,7 +688,11 @@ export async function createWorkflowServer(
     session.snapshot.activeNode = graphState.next?.[0] ?? null;
     if (values.status === "DONE") {
       recordNode(session, "done");
-      recordEdge(session, "agy_reviewer", "done");
+      const run=session.snapshot;
+      if(run.draftEpic&&values.plan){
+        run.proposal={...draftEpic(values.plan),id:run.threadId,parent:{threadId:run.threadId,revision:values.clarification?.revision??1}};
+      }
+      recordEdge(session, run.draftEpic?"agy_planner":"agy_reviewer", "done");
       if(session.snapshot.epic&&values.integration?.integrated)await finishEpic(session);
       session.snapshot.runStatus = "done";
       publish(session, "complete", session.snapshot);
@@ -670,7 +705,8 @@ export async function createWorkflowServer(
 
   const executeRun = async (
     session: RunSession,
-    input: Parameters<RunSession["graph"]["invoke"]>[0]
+    input: Parameters<RunSession["graph"]["invoke"]>[0],
+    acknowledged?:()=>void
   ): Promise<void> => {
     const runConfig = {
       configurable: { thread_id: session.snapshot.threadId },
@@ -686,7 +722,7 @@ export async function createWorkflowServer(
       session.snapshot.updatedAt = new Date().toISOString();
       publish(session, "snapshot", session.snapshot);
 
-      if(session.snapshot.graphVersion&&session.snapshot.graphVersion!==1)throw Error("Incompatible graph version. Restore the original Studio.");
+      if(session.snapshot.graphVersion&&![1,2].includes(session.snapshot.graphVersion))throw Error("Incompatible graph version. Restore the original Studio.");
       if (!session.snapshot.dryRun && session.snapshot.policyHash !== policyHash) {
         throw new Error("CLI settings changed since this task was created. Review the settings and create a new task.");
       }
@@ -713,6 +749,14 @@ export async function createWorkflowServer(
         }else await validateTree(run.worktree);
       }
       runConfig.signal.throwIfAborted();
+      if(acknowledged){
+        await session.graph.invoke(input,{...runConfig,interruptAfter:["question_gate"]});
+        if(closing)return;
+        await syncGraphSnapshot(session);
+        acknowledged();
+        if(run.runStatus!=="running")return;
+        input=null;
+      }
       if(run.epic?.slots===2){
         // Stop only between durable supersteps, never in a sibling's worker.
         while(!closing){
@@ -759,7 +803,7 @@ export async function createWorkflowServer(
       }
 
       session.snapshot.runStatus = "failed";
-      session.snapshot.errorMessage = redactLog(err instanceof Error ? err.message : String(err));
+      session.snapshot.errorMessage = session.snapshot.state.clarification?"Interview run failed. Check workspace, rules and agent configuration.":redactLog(err instanceof Error ? err.message : String(err));
       publish(session, "error", session.snapshot);
     } finally {
       if (!closing && session.snapshot.runStatus === "done") dispatch(session.snapshot.queueId);
@@ -920,26 +964,13 @@ export async function createWorkflowServer(
         const query=z.object({queueId:z.string().optional(),before:z.string().datetime().optional(),limit:z.coerce.number().int().min(1).max(100).default(50),offset:z.coerce.number().int().nonnegative().default(0)}).safeParse(Object.fromEntries(url.searchParams));
         if(!query.success)return sendJson(res,400,{error:"Invalid history page"});
         const {queueId,before,limit,offset}=query.data;
-        const list=url.searchParams.get("active")==="1"?Array.from(sessions.values()).map(s=>s.snapshot).filter(r=>r.epic||r.queuePaused||!["done","failed","stopped"].includes(r.runStatus)):store.page(limit,offset,queueId,before);
+        const list=url.searchParams.get("active")==="1"?Array.from(sessions.values()).map(s=>s.snapshot).filter(r=>r.draftEpic||r.epic||r.queuePaused||!["done","failed","stopped"].includes(r.runStatus)):store.page(limit,offset,queueId,before);
         sendJson(res,200,{runs:list});
         return;
       }
 
-      if(req.method==="POST"&&pathname==="/api/epics/plan"){
-        if(!envConfig.finalReview)return sendJson(res,409,{error:"Enable final review first."});
-        const request=z.object({task:z.string().trim().min(1),repoPath:z.string().min(1)}).safeParse(await readJsonBody(req).catch(()=>null));
-        if(!request.success)return sendJson(res,400,{error:"Task and workspace required"});
-        const {task,repoPath}=request.data;
-        await workspaceKey(repoPath,false);
-        if(await sourceDirty(repoPath))return sendJson(res,409,{error:"Use a clean branch for Epic planning."});
-        const agy=(options.adapterFactory??createAdapters)(envConfig,{dryRun:false}).agy;
-        const rules=envConfig.rulePolicies?await readRules({policies:envConfig.rulePolicies,source:repoPath},{task,repoPath,plan:null}):null;
-        if(rules?.block)return sendJson(res,409,{error:rules.block});
-        const plan=await agy.plan({rules,task:"Plan a sequence of independently integrable tasks, one per step. "+task,repoPath,repoContext:await collectRepoContext(repoPath,runSubprocess,task)});
-        return sendJson(res,200,draftEpic(plan));
-      }
-
-      if (req.method === "POST" && pathname === "/api/runs") {
+      const planning=pathname==="/api/epics/plan";
+      if (req.method === "POST" && (planning||pathname === "/api/runs")) {
         let body: unknown;
         try {
           body = await readJsonBody(req);
@@ -960,6 +991,12 @@ export async function createWorkflowServer(
         }
 
         const params = parsed.data;
+        if(planning){
+          if(!envConfig.finalReview)return sendJson(res,409,{error:"Enable final review first."});
+          if(!params.repoPath||params.epic)return sendJson(res,400,{error:"Epic goal and workspace required."});
+          params.dryRun=false;
+          params.allowDirtyBase=false;
+        }
         const threadId = randomUUID();
         const now = new Date().toISOString();
         const rawRepo = params.repoPath?.trim() ?? "";
@@ -1008,12 +1045,12 @@ export async function createWorkflowServer(
         } catch (error) {
           return sendJson(res, 400, { error: String(error) });
         }
-        const isolate=!!envConfig.worktreeHome && !params.dryRun;
-        if(isolate && !params.allowDirtyBase && await sourceDirty(repoPath))return sendJson(res,409,{error:"Confirm clean HEAD. Uncommitted changes will be excluded."});
+        const isolate=!planning&&!!envConfig.worktreeHome && !params.dryRun;
+        if((isolate||planning) && !params.allowDirtyBase && await sourceDirty(repoPath))return sendJson(res,409,{error:"Confirm clean HEAD. Uncommitted changes will be excluded."});
         const snapshot: RunSnapshot = {
           interview:{mode:params.clarificationMode??envConfig.clarificationMode??"off",
             limit:params.clarificationMaxRounds??envConfig.clarificationMaxRounds??8},
-          graphVersion:1,finalReview:isolate&&envConfig.finalReview,
+          graphVersion:2,draftEpic:planning,finalReview:isolate&&envConfig.finalReview,
           installDependencies:envConfig.installDependencies,isolate,allowDirtyBase:params.allowDirtyBase,
           queueId, queuePaused: false, strictGates:!params.dryRun && !!envConfig.gates,
           policyHash: params.dryRun ? undefined : policyHash,
@@ -1052,11 +1089,25 @@ export async function createWorkflowServer(
         if(params.epic){
           if(!snapshot.finalReview)return sendJson(res,400,{error:"Epic requires isolated execution and final review"});
           const target=await gitAt(repoPath,"symbolic-ref","--short","HEAD");
+          const parent=params.epic.parent;
+          if(parent||sessions.get(params.epic.id)?.snapshot.draftEpic){
+            const draft=parent&&sessions.get(parent.threadId)?.snapshot;
+            if(!draft?.proposal||draft.queueId!==queueId||draft.task!==params.task||draft.runStatus!=="done"||
+               params.epic.id!==draft.threadId||parent?.revision!==draft.proposal.parent?.revision||
+               draft.proposal.criteria.some(ac=>!params.epic!.criteria.includes(ac)))
+              return sendJson(res,409,{error:"Stale Epic or missing parent criteria. Review the draft again."});
+          }
           const runs=expandEpic(snapshot,params.epic,target);
           const existing=localRuns(queueId).filter(s=>s.snapshot.epic?.id===params.epic!.id);
           if(existing.length){
             if(existing[0]!.snapshot.epic!.version!==runs[0]!.epic!.version)return sendJson(res,409,{error:"Epic ID already in use."});
             return sendJson(res,200,{threads:existing.filter(s=>!s.snapshot.epic!.replacedBy).map(s=>s.snapshot.threadId)});
+          }
+          if(parent){
+            try{await checkResume(sessions.get(parent.threadId)!.snapshot);}
+            catch(error){return sendJson(res,409,{error:String(error)});}
+            if(localRuns(queueId).some(s=>s.snapshot.epic?.id===params.epic!.id))
+              return sendJson(res,409,{error:"Draft already approved."});
           }
           const children=runs.map(createSession);
           store.saveAll(runs);
@@ -1077,7 +1128,11 @@ export async function createWorkflowServer(
         announce(snapshot);
         dispatch(queueId);
 
-        sendJson(res, 201, { threadId, run: session.snapshot });
+        if(planning&&snapshot.interview?.mode==="off"&&session.execution){
+          await session.execution;
+          if(snapshot.proposal)return sendJson(res,200,snapshot.proposal);
+        }
+        sendJson(res, planning?202:201, { threadId, run: session.snapshot });
         return;
       }
 
@@ -1126,15 +1181,15 @@ export async function createWorkflowServer(
         }
         if(subRoute==="report"&&req.method==="GET"){
           const run=session.snapshot;
-          const records=run.epic?localRuns(run.queueId).filter(s=>s.snapshot.epic?.version===run.epic!.version).map(s=>s.meter.data):[];
-          return sendJson(res,200,{threadId:run.threadId,workspace:run.queueId,mode:run.dryRun?"simulation":"local",iterations:run.state.iteration,
+          const records=run.epic||run.draftEpic?epicMetrics(run):[];
+          return sendJson(res,200,{threadId:run.threadId,workspace:run.queueId,mode:run.dryRun?"simulation":"local",iterations:run.state.iteration,questions:run.state.clarification?.rounds??0,
            usage:report([session.meter.data]),epic:records.length?report(records):undefined});
         }
         if(subRoute==="history"&&req.method==="DELETE"){
           const confirmation=await readJsonBody(req).catch(()=>null);
           const run=session.snapshot;
           if((confirmation as {confirm?:string})?.confirm!==threadId)return sendJson(res,400,{error:"Confirm the thread ID"});
-          if(!sessions.has(threadId)||run.epic||run.queuePaused||run.worktree&&!run.worktree.removed||!["done","failed","stopped"].includes(run.runStatus)||processStillRunning(run.childPid)||session.workers.size||!(Date.parse(run.updatedAt)<=Date.now()-(envConfig.retentionDays??30)*86400000))return sendJson(res,409,{error:"Protected run or retention period has not elapsed."});
+          if(!sessions.has(threadId)||run.epic||run.draftEpic||run.queuePaused||run.worktree&&!run.worktree.removed||!["done","failed","stopped"].includes(run.runStatus)||processStillRunning(run.childPid)||session.workers.size||!(Date.parse(run.updatedAt)<=Date.now()-(envConfig.retentionDays??30)*86400000))return sendJson(res,409,{error:"Protected run or retention period has not elapsed."});
           store.removeHistory(threadId);sessions.delete(threadId);
           for(const client of session.sseClients)client.end();
           return sendJson(res,200,{removed:true});
@@ -1202,13 +1257,20 @@ export async function createWorkflowServer(
         if (subRoute === "recovery" && (req.method === "GET" || req.method === "POST")) {
           const run = session.snapshot;
           if (run.runStatus !== "interrupted") return sendJson(res, 409, {error: "Run is not interrupted."});
-          const body = req.method === "POST" ? z.object({token: z.string()}).safeParse(await readJsonBody(req).catch(() => null)) : null;
+          const body = req.method === "POST" ? z.object({token: z.string(),retryAttempt:z.string().optional()}).safeParse(await readJsonBody(req).catch(() => null)) : null;
           if (body && !body.success) return sendJson(res, 400, {error:"A preview token is required."});
           const preview = await inspectRecovery(run, envConfig.maxDiffChars);
           if (!run.dryRun && run.policyHash !== policyHash) preview.blocks.push("CLI settings changed. Restore the previous settings or start a new task.");
-          if (!body) return sendJson(res, 200, preview);
+          try{await checkResume(run);}catch(error){preview.blocks.push(String(error));}
+          const attempt=uncertain(run.metrics);
+          if(attempt&&session.meter.blocked())preview.blocks.push("Uncertain call. No budget for retry.");
+          if (!body) return sendJson(res, 200, {...preview,uncertainAttempt:attempt});
           if (run.runStatus !== "interrupted" || preview.blocks.length || preview.token !== body.data.token) {
             return sendJson(res, 409, {error: preview.blocks.join(" ") || "Workspace or run changed. Refresh the preview."});
+          }
+          if(attempt){
+            if(body.data.retryAttempt!==attempt)return sendJson(res,409,{error:"Confirm retry of the uncertain model request."});
+            run.metrics!.events.find(e=>e.id===attempt)!.retryConfirmed=true;
           }
           session.execution = executeRun(session, null);
           return sendJson(res, 202, {threadId, status:"running"});
@@ -1236,6 +1298,10 @@ export async function createWorkflowServer(
             return;
           }
 
+          if((body as {action?:string})?.action!=="abort"){
+            try{await checkResume(session.snapshot);}
+            catch(error){return sendJson(res,409,{error:String(error)});}
+          }
           if(session.snapshot.worktree){
             try{await validateTree(session.snapshot.worktree);}
             catch(err){return sendJson(res,409,{error:String(err)});}
@@ -1261,7 +1327,12 @@ export async function createWorkflowServer(
               return sendJson(res,409,{error:"The question has changed. Refresh the run."});
             try{applyChoice(session.snapshot.state.clarification!,parsed.data);}
             catch{return sendJson(res,400,{error:"Invalid answer or revision target"});}
-            session.execution=executeRun(session,new Command({resume:parsed.data}));
+            await new Promise<void>((resolve,reject)=>{
+              session.execution=executeRun(session,new Command({resume:parsed.data}),resolve);
+              session.execution.then(resolve,reject);
+            });
+            if(session.snapshot.state.clarification?.pending?.id===parsed.data.questionId&&parsed.data.action==="answer")
+              return sendJson(res,409,{error:"Answer not checkpointed. Refresh the run."});
             return sendJson(res,202,{threadId,status:"running"});
           }
           if(pending.type==="quality" && (body as {action?:string})?.action==="confirm" &&

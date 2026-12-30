@@ -101,7 +101,8 @@ export function withStepTelemetry(
     const threadId = extractThreadId(config);
 
     try {
-      const { update, summary, decision, routeTo } = await fn(state, config);
+      const { update, summary:detail, decision, routeTo } = await fn(state, config);
+      const summary=state.clarification?nodeName+" completed":detail;
       const durationMs = Math.round(performance.now() - startedAt);
       const nextStatus = update.status ?? state.status;
       const nextIteration = update.iteration ?? state.iteration;

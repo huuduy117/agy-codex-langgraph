@@ -97,6 +97,7 @@ export function EpicView({
   select: (id: string) => void;
 }) {
   const [title, setTitle] = useState(""),
+    [mode,setMode]=useState("off"),
     [draft, setDraft] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
@@ -132,22 +133,22 @@ export function EpicView({
               setDraft("");
             }}
           />
+          <label>Clarification
+            <select className="field-input" value={mode} onChange={e=>setMode(e.target.value)}>
+              <option value="off">Off</option><option value="auto">Auto</option><option value="always">Always</option>
+            </select>
+          </label>
+          {runs.filter(r=>r.repoPath===workspace&&r.proposal&&!runs.some(child=>child.epic?.id===r.threadId)).map(r=>
+            <button key={r.threadId} className="btn" onClick={()=>{setTitle(r.task);setDraft(JSON.stringify(r.proposal,null,2));}}>Review draft · {r.task}</button>)}
           <button
             className="btn"
             disabled={busy || !title.trim()}
             onClick={() =>
-              void send(async () =>
-                setDraft(
-                  JSON.stringify(
-                    await postEpic("/api/epics/plan", {
-                      task: title,
-                      repoPath: workspace,
-                    }),
-                    null,
-                    2,
-                  ),
-                ),
-              )
+              void send(async () => {
+                const response=await postEpic("/api/epics/plan",{task:title,repoPath:workspace,clarificationMode:mode});
+                if(typeof response.threadId==="string")select(response.threadId);
+                else setDraft(JSON.stringify(response,null,2));
+              })
             }
           >
             Propose tasks with AGY
