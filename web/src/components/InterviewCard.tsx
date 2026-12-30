@@ -36,18 +36,18 @@ export function InterviewCard({value,draft,update,submit,details,toggle}:{
         {q.options.map(o=><button key={o.id} className="answer-choice" disabled={busy}
           aria-pressed={draft.selectedId===o.id} onClick={()=>update({text:"",selectedId:o.id})}>
           {o.label}{o.id===q.recommendedId&&<small>Recommended</small>}</button>)}
-        <textarea ref={input} disabled={busy} maxLength={4096} value={draft.text} className="field-textarea"
-          placeholder="Your answer · Ctrl + Enter to send" aria-label="Your answer"
-          onChange={e=>update({text:e.target.value})}
-          onKeyDown={e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)&&!e.nativeEvent.isComposing&&!empty&&edit===null){
-            e.preventDefault();void send("answer");
-          }}}/>
       </>}
       {decisions.map((d,i)=><div key={d.id} className="interview-decision">
         <button disabled={busy} className="btn" onClick={()=>setEdit(i)}>Edit answer {i+1}</button>
         <p>{d.question.topic} · {d.text}</p><small>{d.answeredBy} · {d.sourceRefs.join(", ")}</small>
       </div>)}
     </div>
+    {q&&edit===null&&<textarea ref={input} disabled={busy} maxLength={4096} value={draft.text} className="field-textarea"
+      placeholder="Your answer · Ctrl + Enter to send" aria-label="Your answer"
+      onChange={e=>update({text:e.target.value})}
+      onKeyDown={e=>{if(e.key==="Enter"&&(e.ctrlKey||e.metaKey)&&!e.nativeEvent.isComposing&&!empty){
+        e.preventDefault();void send("answer");
+      }}}/>}
     {error&&<div role="alert" className="hitl-error">{error}</div>}
     {edit!==null&&<div role="alert">Reopen answer {edit+1}? Later answers and the current question will be invalidated.</div>}
     <footer>

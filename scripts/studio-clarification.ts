@@ -80,6 +80,8 @@ export async function exerciseClarification(browser:Browser){
     await page.getByText(/AGY clarification failed/).first().waitFor();
     await button("Abort interview").click();
     await button("Next task").waitFor();
+    await button("Resume queue").click();
+    await button("Resume queue").waitFor({state:"hidden"});
     await button("New task").click();
     await launch("Update readme.md\nAcceptance: title matches","auto");
     await button("Approve plan").waitFor();
