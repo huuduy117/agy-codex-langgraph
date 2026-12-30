@@ -86,7 +86,7 @@ export async function exerciseEpic(page: Page, dir: string) {
       }),
     });
   let server = await start();
-  const url = server.baseUrl + "/api/";
+  let url = server.baseUrl + "/api/";
   const post = (route: string, body: unknown) =>
     fetch(url + route, {
       method: "POST",
@@ -146,9 +146,9 @@ export async function exerciseEpic(page: Page, dir: string) {
     for(let i=0;i<200&&!(await parent()).pendingInterrupt;i++)await page.waitForTimeout(50);
     const q=(await parent()).pendingInterrupt;
     assert.equal(q.type,"clarification");
-    const originalPort=server.port;
     await server.close();
-    server=await start(originalPort);
+    server=await start();
+    url=server.baseUrl+"/api/";
     assert.equal((await parent()).pendingInterrupt.questionId,q.questionId);
     assert.equal((await post("runs/"+threadId+"/resume",{action:"answer",questionId:q.questionId,
       revision:q.revision,text:"correct"})).status,202);
