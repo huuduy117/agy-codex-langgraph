@@ -9,7 +9,11 @@ export async function exerciseClarification(browser:Browser){
     adapterFactory:(cfg,opts)=>{
       const adapters=createAdapters(cfg,{...opts,dryRun:true});
       const base=new MockAgyAdapter();
-      adapters.agy=new MockAgyAdapter({scenario:"approve",onClarify:async req=>{
+      adapters.agy=new MockAgyAdapter({scenario:"approve",onReadRequirement:({task,interview})=>
+        task==="Choice0: explicit" && interview.pending?.topic==="Choice0"?
+          {status:"answered",fact:{questionId:interview.pending.id,revision:interview.revision,
+            contextFingerprint:interview.contextFingerprint,source:"requirement",text:"explicit"}}:
+          {status:"needs_user"},onClarify:async req=>{
         if(req.task==="missing")throw Error("no skill");
         const n=req.interview.decisions.length;
         if(n===3)return base.clarify(req);
@@ -33,6 +37,9 @@ export async function exerciseClarification(browser:Browser){
     await page.goto(server.baseUrl);
     await launch("Ask for three decisions");
     await answer.waitFor();
+    await button("Expand interview").click();
+    await page.locator(".react-flow__node[data-id=agy_planner]").waitFor();
+    await button("Shrink interview").click();
     assert(await button("Send answer").isDisabled());
     assert.equal(await page.locator(".interview-card img").count(),0);
     assert(await button("Send answer").evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight));
@@ -40,11 +47,15 @@ export async function exerciseClarification(browser:Browser){
     await button("New task").click();
     await page.locator(".task-row").filter({hasText:"Ask for three decisions"}).first().click();
     assert.equal(await answer.inputValue(),"Draft one");
+    await page.route("**/resume",route=>route.fulfill({status:409,json:{error:"Stale question"}}),{times:1});
+    await button("Send answer").click();
+    await page.getByText(/Stale question/).first().waitFor();
+    assert.equal(await answer.inputValue(),"Draft one");
     const other=await ctx.newPage();
     await other.goto(server.baseUrl);
     await other.getByLabel("Your answer",{exact:true}).waitFor();
     await page.screenshot({path:"dist/question.png"});
-    await button("Send answer").click();
+    await button("Send answer").dblclick();
     await other.getByText("Decision 2",{exact:false}).first().waitFor();
     await other.close();
     await answer.fill("second");
@@ -74,5 +85,35 @@ export async function exerciseClarification(browser:Browser){
     await button("Approve plan").waitFor();
     await button("Approve plan").click();
     await page.getByText("Final status").waitFor();
+    await button("New task").click();
+    await page.route("**/api/runs",route=>{
+      if(route.request().method()!=="POST")return route.continue();
+      return route.continue({postData:JSON.stringify({...route.request().postDataJSON(),clarificationMaxRounds:1})});
+    });
+    await launch("Choice0: explicit");
+    await page.getByText("Question limit reached",{exact:true}).waitFor();
+    await page.locator(".interview-decision").filter({hasText:"subagent"}).waitFor();
+    await button("Abort interview").click();
+    await button("Next task").waitFor();
+    // Render a synthetic manual handoff without publishing commits or contacting a provider.
+    const {runs}=await (await page.request.get(server.baseUrl+"/api/runs")).json();
+    const run=runs.find((r:{task:string})=>r.task==="Ask for three decisions");
+    const ci={type:"ci",status:"awaiting_ci",version:"v1",tree:"a".repeat(40),base:"b".repeat(40),
+      sha:"c".repeat(40),testHash:"d".repeat(64),files:["x.ts","x.test.ts"],summary:"Change behavior",checks:["lint","tests"]};
+    const sample={...run,runStatus:"paused",activeNode:"await_ci",updatedAt:"2099-01-01T00:00:00.000Z",
+      state:{...run.state,ci,tdd:{files:["x.test.ts"],hash:ci.testHash}},pendingInterrupt:ci};
+    const handoff=await ctx.newPage();
+    handoff.setDefaultTimeout(12000);
+    await handoff.route("**/api/runs",route=>route.fulfill({json:{runs:[sample]}}));
+    await handoff.goto(server.baseUrl);
+    await handoff.getByLabel("CI run URL").fill("https://ci.example/job/42");
+    await handoff.getByLabel("CI failed").check();
+    await handoff.getByLabel(/I checked the error/).check();
+    const report=handoff.getByRole("button",{name:"Report failure"});
+    assert(await report.isDisabled());
+    await handoff.getByLabel("CI error").fill("x.ts:15 expected true");
+    await handoff.getByLabel(/I checked the error/).check();
+    assert(await report.isEnabled());
+    await handoff.screenshot({path:"dist/handoff.png"});
   }finally{await ctx.close();await server.close();}
 }
