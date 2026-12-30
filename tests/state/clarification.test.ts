@@ -76,7 +76,8 @@ describe("clarification contract", () => {
     for(const bad of [{source:"fake"},{source:"other",text:"Everyone"},{revision:45},
       {contextFingerprint:"stale"},{answeredBy:"user"},{text:"Everyone"}])
       expect(resolveSource(s,{...fact,...bad},sources)).toBeNull();
-    const next=resolveSource(s,fact,sources);
+    expect(resolveSource(s,fact,sources)).toBeNull();
+    const next=resolveSource(s,fact,{requirement:sources.requirement});
     expect(next?.decisions[0]?.answeredBy).toBe("subagent");
   });
   it("meters schema repair and keeps the slash command fixed",async()=>{
