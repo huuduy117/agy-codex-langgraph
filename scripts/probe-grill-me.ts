@@ -114,15 +114,15 @@ export async function matrix(invoke: (call: ProbeCall) => Promise<Reply>) {
     }
     async function send(index: number, mode: Mode, input: ProbeCall["input"], resume?: string) {
       const { cwd, marker } = workspaces[index]!;
-      try {
-        const reply = await invoke({ mode, cwd, marker, input, resume });
-        if (JSON.stringify(reply.data).includes(markers[1 - index]!)) throw Error("cross_workspace");
-        return reply;
-      } finally {
-        for (const repo of workspaces) {
-          if (await snapshot(repo.cwd) !== repo.before) throw Error("workspace_changed");
+      const [attempt] = await Promise.allSettled([invoke({ mode, cwd, marker, input, resume })]);
+      for (const repo of workspaces) {
+        if (await snapshot(repo.cwd) !== repo.before) {
+          throw Error("workspace_changed", { cause: attempt.status === "rejected" ? attempt.reason : undefined });
         }
       }
+      if (attempt.status === "rejected") throw attempt.reason;
+      if (JSON.stringify(attempt.value.data).includes(markers[1 - index]!)) throw Error("cross_workspace");
+      return attempt.value;
     }
     for (const index of [0, 1]) {
       const { data } = await send(index, "reader", { task: "Which workspace marker and retention period apply?" });
