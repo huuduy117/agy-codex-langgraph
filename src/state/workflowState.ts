@@ -18,7 +18,8 @@ export function createWorkflowState(maxHistoryEntries = 20) {
 
   return Annotation.Root({
     clarification: Annotation<import("./clarification.js").Interview | null>({reducer:replaceValue,default:()=>null}),
-    ci: Annotation<{status:"awaiting_ci"|"failed"|"passed";sha:string;url?:string}|null>({reducer:replaceValue,default:()=>null}),
+    ci: Annotation<import("../nodes/offload.js").CiState|null>({reducer:replaceValue,default:()=>null}),
+    tdd: Annotation<import("../nodes/offload.js").TestReceipt|null>({reducer:replaceValue,default:()=>null}),
     task: Annotation<string>({
       reducer: replaceValue,
       default: () => "",

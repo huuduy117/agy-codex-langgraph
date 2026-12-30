@@ -4,6 +4,9 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { Command } from "@langchain/langgraph";
+import {Mode,type Interview} from "./state/clarification.js";
+import {validateCi,type CiInterrupt} from "./nodes/offload.js";
+import {applyChoice,InterviewChoice,type InterviewInterrupt} from "./nodes/interview.js";
 import { createAdapters } from "./adapters/factory.js";
 import type { DryRunScenario } from "./adapters/mockAdapters.js";
 import { loadEnvConfig } from "./config/env.js";
@@ -33,6 +36,8 @@ import {
 import { DeterministicVerifier } from "./verify/verifier.js";
 
 export interface CliOptions {
+  clarificationMode?:Interview["mode"];
+  clarificationMaxRounds?:number;
   task: string;
   repo: string;
   dryRun: boolean;
@@ -72,6 +77,8 @@ export function formatCliHelp(): string {
     "  --dry-run-scenario <approve|revise|escalate>",
     "                                        Dry-run mock scenario (default: revise)",
     "  --auto-approve                        Skip human_plan_gate interrupt",
+    "  --clarification <off|auto|always>      Interview before planning",
+    "  --clarification-max-rounds <1-64>     Maximum questions (default 8)",
     "  --max-iterations <n>                  Override MAX_ITERATIONS (positive integer)",
     "  --thread-id <id>                      Explicit LangGraph thread_id",
     "  -h, --help                            Show this help message",
@@ -100,6 +107,15 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     };
 
     switch (arg) {
+      case "--clarification":
+        opts.clarificationMode=Mode.parse(nextValue());
+        break;
+      case "--clarification-max-rounds": {
+        const value=Number(nextValue());
+        if(!Number.isInteger(value)||value<1||value>64)throw Error("Expected 1 to 64 questions");
+        opts.clarificationMaxRounds=value;
+        break;
+      }
       case "-h":
       case "--help":
         opts.help = true;
@@ -373,10 +389,12 @@ export async function runCli(
 
     let tree:TaskTree|undefined;
     const meter=new Meter({events:[]},envConfig.budget);
+    const offload=!cliOpts.dryRun && (envConfig.codexMode!=="mock" || envConfig.agyMode!=="mock");
     const runner:SubprocessRunnerFn=meter.runner(request=>runSubprocess({...request,env:tree?taskEnv(tree,request.env):request.env}));
     const realVerifier = cliOpts.dryRun
       ? undefined
       : new DeterministicVerifier({
+          offload:!cliOpts.dryRun,
           gates:envConfig.gates,
           verifyCommands: envConfig.verifyCommands,
           verifyTimeoutMs: envConfig.verifyTimeoutMs,
@@ -392,6 +410,9 @@ export async function runCli(
     }));
 
     const graph = createWorkflowGraph({meter,
+      offload,ciChecks:envConfig.gates?.checks.map(c=>c.name),
+      interview:{mode:cliOpts.clarificationMode??envConfig.clarificationMode??"off",
+        limit:cliOpts.clarificationMaxRounds??envConfig.clarificationMaxRounds??8},
       rules:!cliOpts.dryRun&&envConfig.rulePolicies?{policies:envConfig.rulePolicies,source:cliOpts.repo}:undefined,
       integration:envConfig.finalReview&&!cliOpts.dryRun?{tree:()=>tree!,install:envConfig.installDependencies,runner,maxDiffChars:envConfig.maxDiffChars}:undefined,
       agyReviewer:adapters.agyReviewer,
@@ -439,6 +460,8 @@ export async function runCli(
       }
 
       const value = pendingInterrupt.value as
+        | CiInterrupt
+        | InterviewInterrupt
         | BudgetInterrupt
         | RulesInterrupt
         | FinalInterrupt
@@ -449,6 +472,38 @@ export async function runCli(
       let resumePayload: ReturnType<typeof RulesDecision.parse> | ReturnType<typeof FinalDecision.parse> | PlanGateResume | EscalationResume | ReturnType<typeof QualityDecision.parse>;
       for(const doc of result.rules?.sources??[])io.writeOut(doc.path+" · "+doc.scope+" @ "+doc.blob);
       if(value?.type==="budget"){io.writeErr(value.reason+". Review your configured budget before continuing.");return 1;}
+      if(value?.type==="ci"){
+        io.writeOut(JSON.stringify(value,null,2));
+        io.writeOut(value.sha?"git push origin "+value.sha+":refs/heads/review/"+threadId:
+          "git commit-tree "+value.tree+" -p "+value.base+' -m "Reviewed change"\ngit push origin <commit>:refs/heads/review/'+threadId);
+        const action=(await io.ask("All required CI checks confirmed? passed / failed / abort: ")).trim();
+        const choice=action==="abort"?{action,version:value.version}:{
+          action,version:value.version,confirmed:true,sha:value.sha||(await io.ask("Reviewed commit SHA: ")).trim(),
+          url:(await io.ask("CI run URL: ")).trim(),
+          ...(action==="failed"?{log:await io.ask("Failing assertion, file and line or stack trace: ")}:{}),
+          ...(action==="passed"&&value.testHash?{proof:{base:value.base,testHash:value.testHash,
+            red:await io.ask("Type assertion if RED failed at the expected assertion on base and the same tests passed on this SHA: "),green:true}}:{})};
+        try{await validateCi(result,choice);}
+        catch{io.writeErr("Invalid or stale CI evidence.");continue;}
+        result=await graph.invoke(new Command({resume:choice}),runConfig);
+        continue;
+      }
+      if(value?.type==="clarification"){
+        const q=value.pending;
+        io.writeOut(JSON.stringify({round:value.rounds,limit:value.limit,decisions:value.decisions,question:q,block:value.block}));
+        const raw=(await io.ask("Answer, /edit <decision ID> or /abort: ")).trim();
+        const action=raw==="/abort"?{action:"abort"}:raw.startsWith("/edit ")?{action:"revise",editId:raw.slice(6)}:
+          {action:"answer",...(q?.options.some(o=>o.id===raw)?{selectedId:raw}:{text:raw})};
+        try{
+          const choice=InterviewChoice.parse({...action,revision:value.revision,questionId:value.questionId});
+          applyChoice(result.clarification!,choice);
+          result=await graph.invoke(new Command({resume:choice}),runConfig);
+        }catch(error){
+          if(!(error instanceof Error) || !["ZodError","Invalid clarification action","Stale revision"].includes(error.name==="ZodError"?error.name:error.message))throw error;
+          io.writeErr("Invalid response.");
+        }
+        continue;
+      }
       if(value?.type==="rules"){
         io.writeErr(value.reason);
         const answer=await io.ask("Fix the sources, then reload / abort: ");

@@ -1,3 +1,4 @@
+import {taskWithSpec} from "../state/clarification.js";
 import { interrupt,isGraphInterrupt } from "@langchain/langgraph";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -264,7 +265,7 @@ export async function prepareIntegration(
           await agy.review(
             {
               repoPath,
-              task: state.task,
+              task: taskWithSpec(state),
               rules: state.rules,
               plan: state.plan,
               iteration: state.iteration,

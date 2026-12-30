@@ -17,6 +17,9 @@ import {
 import { reviewTarget, reviewPart } from "../nodes/reviewParts.js";
 import { createQualityGate, needsQualityGate } from "../nodes/qualityGate.js";
 import { END, MemorySaver, START, StateGraph } from "@langchain/langgraph";
+import {interviewSteps,questionGate} from "../nodes/interview.js";
+import {writeTests,prepareCi,awaitCi,assertTestsFrozen} from "../nodes/offload.js";
+import {currentSpec,type Interview} from "../state/clarification.js";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 import type { AgyAdapter, CodexAdapter, Verifier } from "../adapters/types.js";
 import { createAgyPlannerNode } from "../nodes/agyPlannerNode.js";
@@ -34,6 +37,9 @@ import {
 } from "./routing.js";
 
 export interface WorkflowGraphDeps {
+  offload?:boolean;
+  ciChecks?:string[];
+  interview?:{mode:Interview["mode"];limit:number};
   meter?:import("../observability/metrics.js").Meter;
   rules?: RulesOptions;
   epic?: { files: string[]; criteria: string[] };
@@ -52,6 +58,8 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
   const logger = deps.logger ?? createLogger("pretty");
   const checkpointer = deps.checkpointer ?? new MemorySaver();
   const State = createWorkflowState(deps.maxHistoryEntries ?? 20);
+  const steps=interviewSteps(deps);
+  const entry=deps.interview && deps.interview.mode!=="off"?"requirements_context":"agy_planner";
 
   const stale = async (state: WorkflowState) =>
     deps.rules &&
@@ -84,11 +92,20 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
     })
     .addNode("rule_conflict", ruleConflict)
     .addConditionalEdges("project_rules", (s) =>
-      s.rules?.block ? "rule_conflict" : "agy_planner",
+      s.rules?.block ? "rule_conflict" : entry,
     )
     .addConditionalEdges("rule_conflict", (s) =>
       s.status === "FAILED" ? END : "project_rules",
     )
+    .addNode("requirements_context",steps.context)
+    .addConditionalEdges("requirements_context",s=>s.clarification?.skipReason?"agy_planner":"clarify")
+    .addNode("clarify",steps.ask)
+    .addConditionalEdges("clarify",s=>s.clarification?.block?"question_gate":
+      s.clarification?.pending?"read_requirement":"agy_planner")
+    .addNode("read_requirement",steps.read)
+    .addConditionalEdges("read_requirement",s=>s.clarification?.pending?"question_gate":"clarify")
+    .addNode("question_gate",questionGate)
+    .addConditionalEdges("question_gate",s=>s.status==="FAILED"?END:s.clarification?.pending?"question_gate":"clarify")
     .addNode(
       "agy_planner",
       createAgyPlannerNode({
@@ -102,6 +119,8 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
     // A synchronous checkpoint must precede the first possible workspace write.
     .addNode("prepare_workspace", async (state) => {
       if (await stale(state)) return { status: "RULES_CHANGED" as const };
+      if(currentSpec(state.clarification)?.acceptanceCriteria.some(ac=>!state.plan?.acceptanceCriteria.includes(ac.text)))
+        throw Error("Missing required acceptance criterion");
       if (
         deps.epic &&
         (!state.plan ||
@@ -117,12 +136,21 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
       return {
         workspaceBaseline: state.workspaceBaseline ?? before,
         iterationBaseline: before,
+        ci:null,integration:null,
       };
     })
+    .addNode("write_tests",checked(writeTests(deps)))
+    .addConditionalEdges("write_tests",s=>s.status==="RULES_CHANGED"?"project_rules":"codex_worker")
+    .addNode("prepare_ci",checked(prepareCi))
+    .addConditionalEdges("prepare_ci",s=>s.status==="RULES_CHANGED"?"project_rules":"await_ci")
+    .addNode("await_ci",checked(awaitCi(deps)))
+    .addConditionalEdges("await_ci",s=>s.status==="RULES_CHANGED"?"project_rules":
+      s.status==="DONE"||s.status==="FAILED"?END:s.ci?.status==="failed"?"human_escalation":"final_gate")
     .addNode(
       "codex_worker",
       checked(
         createCodexWorkerNode({
+          offload:deps.offload,
           codex: deps.codex,
           verifier: deps.verifier,
           logger,
@@ -131,17 +159,16 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
     )
     .addNode(
       "verify_node",
-      checked(
-        createVerifyNode({
-          verifier: deps.verifier,
-          logger,
-        }),
-      ),
+      checked(async(s,c)=>{
+        if(deps.offload && s.tdd)await assertTestsFrozen(s.repoPath,s.tdd);
+        return createVerifyNode({verifier:deps.verifier,logger})(s,c);
+      }),
     )
     .addNode(
       "agy_reviewer",
       checked(
         createAgyReviewerNode({
+          offload:deps.offload,
           finalReview: !!deps.integration,
           verifier: deps.verifier,
           agy: deps.agyReviewer ?? deps.agy,
@@ -172,11 +199,13 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
     )
     .addNode("final_gate", finalGate)
     .addNode("apply_integration",(s,c)=>{
+       if(deps.offload && (s.ci?.status!=="passed" || s.ci.sha!==s.integration?.sha))
+         throw Error("CI approval required for this candidate");
        const apply=()=>integrate(s,{...deps.integration!,stale:()=>stale(s)},deps.verifier,c.signal);
        return deps.meter?deps.meter.measure("integration",s.iteration,apply):apply();
     })
     .addConditionalEdges("prepare_integration", (s) =>
-      s.status === "RULES_CHANGED" ? "project_rules" : "final_gate",
+      s.status === "RULES_CHANGED" ? "project_rules" : deps.offload && !s.integration?.block?"prepare_ci":"final_gate",
     )
     .addConditionalEdges(
       "final_gate",
@@ -198,7 +227,7 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
           ? END
           : "final_gate",
     )
-    .addEdge(START, deps.rules ? "project_rules" : "agy_planner")
+    .addEdge(START, deps.rules ? "project_rules" : entry)
     .addEdge("agy_planner", "human_plan_gate")
     .addConditionalEdges(
       "human_plan_gate",
@@ -213,7 +242,7 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
       },
     )
     .addConditionalEdges("prepare_workspace", (s) =>
-      s.status === "RULES_CHANGED" ? "project_rules" : "codex_worker",
+      s.status === "RULES_CHANGED" ? "project_rules" : deps.offload?"write_tests":"codex_worker",
     )
     .addConditionalEdges("codex_worker", (s) =>
       s.status === "RULES_CHANGED" ? "project_rules" : "verify_node",
@@ -235,7 +264,7 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
       {
         project_rules: "project_rules",
         prepare_integration: "prepare_integration",
-        [END]: END,
+        [END]: deps.offload?"prepare_ci":END,
         codex_worker: "prepare_workspace",
         human_escalation: "human_escalation",
       },

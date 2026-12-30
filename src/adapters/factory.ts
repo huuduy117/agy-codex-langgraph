@@ -65,6 +65,7 @@ export function createAdapters(
     agy = new AgyCliAdapter(
       {
         bin: config.agyBin,
+        offload:true,
         model: plannerModel,
         effort: plannerEffort,
         extraArgs: config.agyExtraArgs,
@@ -81,6 +82,7 @@ export function createAdapters(
       agyReviewer = new AgyCliAdapter(
         {
           bin: config.agyBin,
+          offload:true,
           model: reviewerModel,
           effort: reviewerEffort,
           extraArgs: config.agyExtraArgs,
@@ -114,6 +116,7 @@ export function createAdapters(
   const verifier =
     options.realVerifier ??
     new DeterministicVerifier({
+      offload:true,
       gates:config.gates,
       verifyCommands: config.verifyCommands,
       verifyTimeoutMs: config.verifyTimeoutMs,

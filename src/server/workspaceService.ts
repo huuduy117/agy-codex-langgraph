@@ -178,23 +178,9 @@ async function detectPackageScripts(
       (key) => typeof scriptsObj[key] === "string"
     );
 
-    const suggested: string[] = [];
-    if (scriptNames.includes("typecheck")) {
-      suggested.push("npm run typecheck");
-    }
-    if (scriptNames.includes("lint")) {
-      suggested.push("npm run lint");
-    }
-    if (scriptNames.includes("test")) {
-      suggested.push("npm test");
-    }
-    if (suggested.length === 0 && scriptNames.includes("build")) {
-      suggested.push("npm run build");
-    }
-
     return {
       packageScripts: scriptNames,
-      suggestedVerifyCommands: suggested,
+      suggestedVerifyCommands: [],
     };
   } catch {
     return { packageScripts: [], suggestedVerifyCommands: [] };

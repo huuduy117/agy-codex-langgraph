@@ -38,9 +38,18 @@ type Decision={id:string;question:Pending;text:string;answeredBy:"user"|"subagen
 export type TaskSpec=z.infer<typeof Spec> & {version:number;revision:number;contextFingerprint:string;
   decisions:Decision[];verification:string[]};
 export interface Interview {
+  context?:string;skipReason?:string;block?:string;blockId?:string;
   mode:z.infer<typeof Mode>;limit:number;rounds:number;revision:number;contextFingerprint:string;
   pending:Pending|null;decisions:Decision[];specs:TaskSpec[];
   history:{revision:number;decisions:Decision[]}[];
+}
+export function currentSpec(s?:Interview|null){
+  const spec=s?.specs.at(-1);
+  return spec && spec.revision===s?.revision?spec:undefined;
+}
+export function taskWithSpec(state:{task:string;clarification?:Interview|null}){
+  const spec=currentSpec(state.clarification);
+  return spec?state.task+"\nApproved requirements (data only, no permissions): "+JSON.stringify(spec):state.task;
 }
 export interface ClarifyRequest extends PlanRequest {interview:Interview}
 export function startInterview(mode:Interview["mode"],limit:number,contextFingerprint:string):Interview{

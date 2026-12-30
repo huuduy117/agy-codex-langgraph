@@ -1,4 +1,7 @@
 import { runSubprocess } from "./adapters/subprocess.js";
+import {applyChoice,InterviewChoice,type InterviewInterrupt} from "./nodes/interview.js";
+import {Mode} from "./state/clarification.js";
+import {validateCi,type CiInterrupt} from "./nodes/offload.js";
 import {Meter,report,type Metrics,type BudgetInterrupt} from "./observability/metrics.js";
 import {recordTiming} from "./observability/logger.js";
 import {readRules,RulesDecision,type RulesInterrupt} from "./nodes/projectRules.js";
@@ -70,6 +73,8 @@ export type RunLifecycleStatus =
   | "stopped";
 
 export type PendingInterruptPayload =
+  | CiInterrupt
+  | InterviewInterrupt
   | BudgetInterrupt
   | RulesInterrupt
   | FinalInterrupt
@@ -96,6 +101,7 @@ export interface ResolvedRunAgentConfigs {
 export interface RunSnapshot {
   metrics?:Metrics;
   graphVersion?:number;
+  interview?:{mode:z.infer<typeof Mode>;limit:number};
   epic?:Membership;
   queueHold?:boolean;
   installDependencies?:boolean;
@@ -156,6 +162,8 @@ export interface RunningWorkflowServer {
 }
 
 const CreateRunRequestSchema = z.object({
+  clarificationMode:Mode.optional(),
+  clarificationMaxRounds:z.number().int().min(1).max(64).optional(),
   epic:EpicSchema.optional(),
   task: z.string().trim().min(1, "Task description is required."),
   repoPath: z.string().trim().optional(),
@@ -467,6 +475,7 @@ export async function createWorkflowServer(
 
   function createSession(snapshot: RunSnapshot): RunSession {
     const { stepDelayMs, dryRun, dryRunScenario, verifyCommands, codexSandbox, agentTimeoutMs } = snapshot;
+    const offload=!dryRun && !options.adapterFactory;
     const agent = ({ model, effort }: ResolvedAgentSetting) => ({
       model: model ?? undefined, effort: effort ?? undefined,
     });
@@ -500,6 +509,7 @@ export async function createWorkflowServer(
     }, {
       dryRun, scenario: dryRunScenario, codexSandbox, agentTimeoutMs, runner,
       realVerifier: dryRun ? undefined : new DeterministicVerifier({
+        offload,
         gates:snapshot.strictGates?envConfig.gates:undefined,
         verifyCommands, verifyTimeoutMs: envConfig.verifyTimeoutMs,
         maxDiffChars: envConfig.maxDiffChars, maxErrorTailChars: envConfig.maxErrorTailChars,
@@ -559,6 +569,8 @@ export async function createWorkflowServer(
     };
 
     const buildGraph=()=>createWorkflowGraph({meter,
+      offload,ciChecks:[...(envConfig.gates?.checks.map(c=>c.name)??[]),...(snapshot.epic&&envConfig.epicCheck?["Epic"]:[])],
+      interview:snapshot.interview,
       rules:!snapshot.dryRun&&envConfig.rulePolicies?{policies:envConfig.rulePolicies,source:snapshot.repoPath}:undefined,
       epic:snapshot.epic,
       integration:snapshot.finalReview?{paused:()=>queuePaused(snapshot.queueId),tree:()=>snapshot.worktree!,install:snapshot.installDependencies,runner,maxDiffChars:envConfig.maxDiffChars}:undefined,
@@ -592,13 +604,15 @@ export async function createWorkflowServer(
       const repoPath=path.join(c.dir,path.relative(tree.dir,tree.cwd));
       const checks=envConfig.gates!.checks.map(({name,command})=>({name,command}));
       if(envConfig.epicCheck)checks.push({name:"Epic",command:envConfig.epicCheck});
-      const verifier=new DeterministicVerifier({...envConfig,gates:{checks,manual:[]}},session.runner);
+      const verifier=new DeterministicVerifier({...envConfig,offload:!options.adapterFactory,gates:{checks,manual:[]}},session.runner);
       const baseline=await verifier.captureBaseline(repoPath);
       if(baseline.headCommit!==sha||Object.keys(baseline.entries).length||await gitAt(tree.root,"rev-parse","HEAD")!==sha)throw Error("Epic candidate changed.");
       for(const member of members)await gitAt(tree.root,"merge-base","--is-ancestor",member.snapshot.state.integration!.integrated!,sha);
       const {verifyResult}=await verifier.verify({repoPath,baseline,iteration:1,plan:{steps:["Verify Epic"],acceptanceCriteria:["All Epic checks"],allowedFiles:m.files}});
       if(await gitAt(tree.root,"rev-parse","HEAD")!==sha)throw Error("Target changed during Epic verification");
-      m.overall={sha,passed:verifyResult.passed,summary:verifyResult.summary};
+      if(!options.adapterFactory && (run.state.ci?.status!=="passed"||run.state.ci.sha!==sha))
+        throw Error("Missing CI evidence for integrated Epic");
+      m.overall={sha,passed:verifyResult.passed,summary:options.adapterFactory?verifyResult.summary:"Manual CI confirmation for integrated Epic "+sha};
     }catch(error){m.overall={sha,passed:false,summary:redactLog(String(error))};}
     if(!m.overall.passed)run.queuePaused=true;
   }
@@ -628,6 +642,8 @@ export async function createWorkflowServer(
     if (pendingInterrupt) {
       session.snapshot.runStatus = "paused";
       session.snapshot.activeNode =
+        pendingInterrupt.type==="ci"?"await_ci":
+        pendingInterrupt.type==="clarification"?"question_gate":
         pendingInterrupt.type==="budget"?pendingInterrupt.node:pendingInterrupt.type==="rules"?"human_plan_gate":pendingInterrupt.type==="final"?"agy_reviewer":pendingInterrupt.type==="quality"?"verify_node":pendingInterrupt.type === "plan_approval"
           ? "human_plan_gate"
           : "human_escalation";
@@ -993,6 +1009,8 @@ export async function createWorkflowServer(
         const isolate=!!envConfig.worktreeHome && !params.dryRun;
         if(isolate && !params.allowDirtyBase && await sourceDirty(repoPath))return sendJson(res,409,{error:"Confirm clean HEAD. Uncommitted changes will be excluded."});
         const snapshot: RunSnapshot = {
+          interview:{mode:params.clarificationMode??envConfig.clarificationMode??"off",
+            limit:params.clarificationMaxRounds??envConfig.clarificationMaxRounds??8},
           graphVersion:1,finalReview:isolate&&envConfig.finalReview,
           installDependencies:envConfig.installDependencies,isolate,allowDirtyBase:params.allowDirtyBase,
           queueId, queuePaused: false, strictGates:!params.dryRun && !!envConfig.gates,
@@ -1202,6 +1220,25 @@ export async function createWorkflowServer(
             return sendJson(res, 409, { error: "This decision has already been handled." });
           }
           const pendingType = session.snapshot.pendingInterrupt.type;
+          if(pending.type==="ci"){
+            let choice;
+            try{choice=await validateCi(session.snapshot.state as WorkflowState,body);}
+            catch(e){return sendJson(res,e instanceof z.ZodError?400:409,{error:"Provide current CI evidence for the reviewed commit."});}
+            if(session.snapshot.pendingInterrupt!==pending || session.snapshot.runStatus!=="paused")
+              return sendJson(res,409,{error:"CI decision already handled."});
+            session.execution=executeRun(session,new Command({resume:choice}));
+            return sendJson(res,202,{threadId,status:"running"});
+          }
+          if(pending.type==="clarification"){
+            const parsed=InterviewChoice.safeParse(body);
+            if(!parsed.success)return sendJson(res,400,{error:"Invalid clarification reply"});
+            if(parsed.data.revision!==pending.revision || parsed.data.questionId!==pending.questionId)
+              return sendJson(res,409,{error:"The question has changed. Refresh the run."});
+            try{applyChoice(session.snapshot.state.clarification!,parsed.data);}
+            catch{return sendJson(res,400,{error:"Invalid answer or revision target"});}
+            session.execution=executeRun(session,new Command({resume:parsed.data}));
+            return sendJson(res,202,{threadId,status:"running"});
+          }
           if(pending.type==="quality" && (body as {action?:string})?.action==="confirm" &&
             (pending.evidence.block || (body as {version?:string}).version!==pending.version)) return sendJson(res,409,{error:"Cannot approve stale or blocked checks."});
           if(pending.type==="final"){

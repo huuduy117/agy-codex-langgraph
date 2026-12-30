@@ -1,3 +1,4 @@
+import {taskWithSpec} from "../state/clarification.js";
 import type { AgyAdapter, Verifier } from "../adapters/types.js";
 import type {
   WorkflowState,
@@ -30,7 +31,7 @@ export function reviewPart(agy: AgyAdapter, verifier: Verifier) {
     const part = coverage.parts.find((p) => !p.result)!;
     const answer = await agy.review(
       {
-        task: state.task,
+        task: taskWithSpec(state),
           rules:state.rules,
         repoPath: state.repoPath,
         plan: state.plan!,

@@ -50,6 +50,8 @@ function buildCodexPrompt(
 
   const sections = [
     "You are Codex Worker, a disciplined implementation engineer.",
+    ...(input.phase?["Do not run commands or tests. Review edits by reading. Use only the file patch tool.",
+      input.phase==="tests"?"Write failing regression tests only. No production changes.":"Implement minimal changes. Do not change tests."]:[]),
     `Iteration: ${input.iteration}`,
     "",
     "STRICT SCOPE RULES:",
@@ -196,7 +198,8 @@ export class CodexCliAdapter implements CodexAdapter {
     repoPath: string,
     schemaPath: string,
     lastMessagePath: string,
-    attempt: number
+    attempt: number,
+    restricted=false
   ): string[] {
     // On schema retry attempts (> 0), force OS-level read-only sandbox and omit --approve-for-me
     const effectiveSandbox: CodexSandboxMode =
@@ -242,7 +245,9 @@ export class CodexCliAdapter implements CodexAdapter {
     if (this.options.effort) {
       args.push("--effort", this.options.effort);
     }
-    if (safeExtraArgs.length > 0) {
+    if(restricted){
+      args.push("--disable","shell_tool","--disable","unified_exec","--disable","multi_agent","-c","mcp_servers={}");
+    }else if (safeExtraArgs.length > 0) {
       args.push(...safeExtraArgs);
     }
 
@@ -276,7 +281,8 @@ export class CodexCliAdapter implements CodexAdapter {
               input.repoPath,
               schemaPath,
               lastMessagePath,
-              attempt
+              attempt,
+              !!input.phase
             ),
             cwd: input.repoPath,
             stdin: buildCodexPrompt(input, attempt, retryFeedback),

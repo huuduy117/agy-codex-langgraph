@@ -56,7 +56,7 @@ describe("workspaceService", () => {
     await expect(listDirectoryEntries(filePath)).rejects.toThrow(FsPathError);
   });
 
-  it("inspects a real Git repo with dirty files and suggests verifyCommands from package.json", async () => {
+  it("lists package scripts without suggesting repository-wide commands", async () => {
     const repo = await makeTempDir("agy-ws-git-");
     await runSubprocess({ command: "git", args: ["init", "-b", "main"], cwd: repo, timeoutMs: 10_000 });
     await runSubprocess({ command: "git", args: ["config", "user.email", "test@example.com"], cwd: repo, timeoutMs: 10_000 });
@@ -87,11 +87,7 @@ describe("workspaceService", () => {
     expect(info.branch).toBe("main");
     expect(info.dirtyCount).toBe(1);
     expect(info.packageScripts).toEqual(expect.arrayContaining(["typecheck", "lint", "test"]));
-    expect(info.suggestedVerifyCommands).toEqual([
-      "npm run typecheck",
-      "npm run lint",
-      "npm test",
-    ]);
+    expect(info.suggestedVerifyCommands).toEqual([]);
   });
 
   it("inspects an empty unborn-HEAD Git repo, a non-Git folder, and a nonexistent path without throwing", async () => {

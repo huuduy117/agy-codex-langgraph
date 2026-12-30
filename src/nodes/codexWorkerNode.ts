@@ -1,3 +1,4 @@
+import {taskWithSpec} from "../state/clarification.js";
 import { SchemaValidationError } from "../adapters/schemaEnforcer.js";
 import { SubprocessExecutionError } from "../adapters/subprocess.js";
 import type { CodexAdapter, Verifier } from "../adapters/types.js";
@@ -8,6 +9,7 @@ import {
 import type { CodexExecution } from "../state/schemas.js";
 
 export interface CodexWorkerNodeDeps {
+  offload?:boolean;
   codex: CodexAdapter;
   verifier: Verifier;
   logger: WorkflowLogger;
@@ -28,7 +30,8 @@ export function createCodexWorkerNode(deps: CodexWorkerNodeDeps) {
     try {
       codexResult = await deps.codex.execute(
         {
-          task: state.task,
+          task: taskWithSpec(state),
+          phase:deps.offload?"implementation":undefined,
           rules:state.rules,
           repoPath: state.repoPath,
           plan: state.plan,

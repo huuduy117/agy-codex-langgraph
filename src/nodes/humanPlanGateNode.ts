@@ -1,4 +1,5 @@
 import { interrupt } from "@langchain/langgraph";
+import {testPlan} from "./offload.js";
 import {
   withStepTelemetry,
   type WorkflowLogger,
@@ -7,6 +8,7 @@ import { PlanGateResumeSchema, type Plan } from "../state/schemas.js";
 
 export interface PlanApprovalInterruptPayload {
   type: "plan_approval";
+  testPlan?:ReturnType<typeof testPlan>;
   impact?: import('./context.js').Impact;
   task: string;
   plan: Plan;
@@ -36,6 +38,7 @@ export function createHumanPlanGateNode(deps: HumanPlanGateNodeDeps) {
     // Pure node: zero side effects before interrupt() because LangGraph replays from top on resume.
     const payload: PlanApprovalInterruptPayload = {
       type: "plan_approval",
+      testPlan:testPlan(state.plan),
       task: state.task,
       impact: state.impact ?? undefined,
       plan: state.plan,

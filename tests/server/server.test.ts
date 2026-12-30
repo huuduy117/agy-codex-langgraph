@@ -611,3 +611,20 @@ it("R5 blocks recovery with changed HEAD, missing baseline or live child",async(
   execFileSync("git",["-C",repoPath,"-c","user.name=T","-c","user.email=t@example.com","commit","--allow-empty","-qm","new"]);
   expect((await inspectRecovery(run,1000)).blocks.join()).toMatch(/HEAD changed/);
 });
+it("3E serializes two browser answers and rejects stale revisions", async () => {
+  const srv=await startTestServer();
+  const post=(p:string,data:unknown)=>fetch(srv.baseUrl+"/api/runs"+p,{method:"POST",
+    headers:{"content-type":"application/json"},body:JSON.stringify(data)});
+  const {threadId}=await (await post("",{task:"Add export",clarificationMode:"always",dryRun:true,
+    dryRunScenario:"approve",autoApprovePlan:true})).json();
+  const {pendingInterrupt:q}=await waitForRunStatus(srv.baseUrl,threadId,["paused"]) as any;
+  expect(q.type).toBe("clarification");
+  const url="/"+threadId+"/resume";
+  const body={action:"answer",revision:q.revision,questionId:q.questionId,text:"Admin only"};
+  expect((await post(url,{...body,revision:42})).status).toBe(409);
+  expect((await post(url,{...body,answeredBy:"user"})).status).toBe(400);
+  const replies=await Promise.all([post(url,body),post(url,body)]);
+  expect(replies.map(r=>r.status).sort()).toEqual([202,409]);
+  const done=await waitForRunStatus(srv.baseUrl,threadId,["done"]);
+  expect(done.state.iteration).toBe(1);
+});

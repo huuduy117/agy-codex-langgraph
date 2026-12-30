@@ -6,6 +6,7 @@ import {
   type WorkflowLogger,
 } from "../observability/logger.js";
 import { PlanSchema } from "../state/schemas.js";
+import {currentSpec,taskWithSpec} from "../state/clarification.js";
 
 export async function collectRepoContext(
   repoPath: string,
@@ -27,7 +28,7 @@ export function createAgyPlannerNode(deps: AgyPlannerNodeDeps) {
     "agy_planner",
     deps.logger,
     async (state, config) => {
-      const impact = deps.repoContextCollector
+      const impact = state.clarification ? state.impact : deps.repoContextCollector
         ? null
         : await analyzeImpact(
             state.repoPath,
@@ -36,12 +37,12 @@ export function createAgyPlannerNode(deps: AgyPlannerNodeDeps) {
             undefined,
             config?.signal,
           );
-      const repoContext = impact
+      const repoContext = state.clarification?.context ?? (impact
         ? formatImpact(impact)
-        : await deps.repoContextCollector!(state.repoPath, state.task);
+        : await deps.repoContextCollector!(state.repoPath, state.task));
       const rawPlan = await deps.agy.plan(
         {
-          task: state.task,
+          task: taskWithSpec(state),
           rules:state.rules,
           repoPath: state.repoPath,
           repoContext,
@@ -49,6 +50,8 @@ export function createAgyPlannerNode(deps: AgyPlannerNodeDeps) {
         config?.signal,
       );
       const plan = PlanSchema.parse(rawPlan);
+      const spec=currentSpec(state.clarification);
+      if(spec)plan.acceptanceCriteria=[...new Set([...plan.acceptanceCriteria,...spec.acceptanceCriteria.map(ac=>ac.text)])];
       if(deps.criteria)plan.acceptanceCriteria=[...new Set([...plan.acceptanceCriteria,...deps.criteria])];
 
       return {

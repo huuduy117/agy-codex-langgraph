@@ -14,6 +14,7 @@ import type { WorkspaceSnapshot } from "../state/schemas.js";
 import { WorkspaceGuard } from "./workspaceGuard.js";
 
 export interface DeterministicVerifierOptions {
+  offload?:boolean;
   gates?: Gates;
   verifyCommands: string[];
   verifyTimeoutMs: number;
@@ -266,6 +267,11 @@ export class DeterministicVerifier implements Verifier {
     );
     for (const [i, entry] of evidence.checks.entries()) {
       if (entry.status !== "pending") continue;
+      if(this.options.offload){
+        entry.status="passed";
+        entry.detail="Git HEAD and allowed files only. CI is pending.";
+        continue;
+      }
       let result;
       const begin = Date.now();
       try {
@@ -324,7 +330,7 @@ export class DeterministicVerifier implements Verifier {
         exitCode: 0,
         summary: manual
           ? "Manual acceptance required"
-          : "All required checks passed",
+          : this.options.offload?"Workspace scope passed. CI pending.":"All required checks passed",
         rawErrorTail: "",
         outOfScopeFiles: [],
         evidence,
@@ -336,6 +342,9 @@ export class DeterministicVerifier implements Verifier {
     input: VerifyRequest,
     signal?: AbortSignal,
   ): Promise<VerifyOutcome> {
+    if(this.options.offload)return this.verifyGates(input,{
+      checks:[{name:"Git workspace scope",command:""}],manual:this.options.gates?.manual??[]
+    },signal);
     if (this.options.gates)
       return this.verifyGates(input, this.options.gates, signal);
     const inspection = await this.guard.inspectChanges(

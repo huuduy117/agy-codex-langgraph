@@ -22,7 +22,7 @@ describe("env config", () => {
     expect(cfg.maxErrorTailChars).toBe(8_000);
     expect(cfg.checkpointerProvider).toBe("memory");
     expect(cfg.logFormat).toBe("pretty");
-    expect(cfg.verifyCommands).toEqual(["npm run typecheck", "npm test"]);
+    expect(cfg.verifyCommands).toEqual([]);
   });
 
   it("parses CODEX_EFFORT, AGY_BIN, CODEX_BIN, extra args and JSON array VERIFY_COMMANDS", () => {

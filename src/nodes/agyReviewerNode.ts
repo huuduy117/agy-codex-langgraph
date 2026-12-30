@@ -1,3 +1,4 @@
+import {taskWithSpec} from "../state/clarification.js";
 import {synthesis,guardCoverage} from "./reviewParts.js";
 import {evidenceCurrent} from "./qualityGate.js";
 import type { AgyAdapter,Verifier } from "../adapters/types.js";
@@ -12,6 +13,7 @@ import {
 } from "../state/schemas.js";
 
 export interface AgyReviewerNodeDeps {
+  offload?:boolean;
   agy: AgyAdapter;
   verifier?:Verifier;
   finalReview?:boolean;
@@ -29,7 +31,7 @@ export function createAgyReviewerNode(deps: AgyReviewerNodeDeps) {
 
     const rawReview = await deps.agy.review(
       {
-        task: state.task,
+        task: taskWithSpec(state),
           rules:state.rules,
         repoPath: state.repoPath,
         plan: state.plan,
@@ -73,7 +75,7 @@ export function createAgyReviewerNode(deps: AgyReviewerNodeDeps) {
     let routeTo: string;
 
     if (review.decision === "APPROVE" && state.verifyResult.passed) {
-      nextStatus = deps.finalReview?"INTEGRATING":"DONE";
+      nextStatus = deps.finalReview?"INTEGRATING":deps.offload?"AWAITING_FINAL":"DONE";
       routeTo = deps.finalReview?"prepare_integration":"END";
     } else if (
       review.decision === "BLOCKED" ||

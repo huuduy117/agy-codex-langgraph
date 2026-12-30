@@ -34,7 +34,7 @@ export async function inspectRecovery(run: RunSnapshot, maxDiffChars: number) {
   }
   if (!run.dryRun && !blocks.length) {
     const baseline = state.workspaceBaseline;
-    if (!baseline && !["project_rules","rule_conflict","agy_planner", "human_plan_gate", "prepare_workspace"].includes(activeNode!)) {
+    if (!baseline && !["requirements_context","clarify","read_requirement","question_gate","project_rules","rule_conflict","agy_planner", "human_plan_gate", "prepare_workspace"].includes(activeNode!)) {
       blocks.push("The original workspace baseline is missing.");
     } else if (baseline && state.plan) {
       const inspection = await new WorkspaceGuard().inspectChanges(cwd, baseline, state.plan.allowedFiles);

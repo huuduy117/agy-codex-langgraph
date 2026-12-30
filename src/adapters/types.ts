@@ -32,6 +32,7 @@ export interface ReviewRequest {
 }
 
 export interface CodexExecuteRequest {
+  phase?:"tests"|"implementation";
   rules?:import("../nodes/projectRules.js").ProjectRules|null;
   task: string;
   repoPath: string;

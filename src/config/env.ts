@@ -1,4 +1,5 @@
 import {BudgetSchema} from "../observability/metrics.js";
+import {Mode} from "../state/clarification.js";
 import { RulePolicies,type RulesOptions } from "../nodes/projectRules.js";
 import { GatesSchema, type Gates } from "../state/schemas.js";
 import { z } from "zod";
@@ -206,6 +207,8 @@ const RawEnvSchema = z.object({
   AGENT_TIMEOUT_MS: positiveIntString(180_000),
   STUDIO_BUDGET:optionalTrimmedString.transform(raw=>raw?BudgetSchema.parse(JSON.parse(raw)):undefined),
   STUDIO_RETENTION_DAYS:positiveIntString(30),
+  STUDIO_CLARIFICATION_MODE:Mode.default("off"),
+  STUDIO_CLARIFICATION_MAX_ROUNDS:z.coerce.number().int().min(1).max(64).default(8),
   STUDIO_RULES: optionalTrimmedString.transform(raw=>raw?RulePolicies.parse(JSON.parse(raw)):undefined),
   STUDIO_EPIC_CHECK: optionalTrimmedString,
   STUDIO_FINAL_REVIEW: booleanString(false),
@@ -213,7 +216,7 @@ const RawEnvSchema = z.object({
   STUDIO_WORKTREES: optionalTrimmedString,
   STUDIO_GATES: optionalTrimmedString.transform(raw=>raw ? GatesSchema.parse(JSON.parse(raw)) : undefined),
   VERIFY_COMMANDS: optionalTrimmedString.transform((v) =>
-    parseVerifyCommands(v ?? "npm run typecheck && npm test")
+    parseVerifyCommands(v ?? "")
   ),
   VERIFY_TIMEOUT_MS: positiveIntString(120_000),
   MAX_ITERATIONS: positiveIntString(3),
@@ -228,6 +231,8 @@ const RawEnvSchema = z.object({
 });
 
 export interface EnvConfig {
+  clarificationMode?:z.infer<typeof Mode>;
+  clarificationMaxRounds?:number;
   agyMode: AdapterMode;
   codexMode: AdapterMode;
   agyBin: string;
@@ -266,6 +271,8 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
     throw Error("STUDIO_FINAL_REVIEW requires STUDIO_WORKTREES and STUDIO_GATES");
   return {
     agyMode: parsed.AGY_MODE,
+    clarificationMode:parsed.STUDIO_CLARIFICATION_MODE,
+    clarificationMaxRounds:parsed.STUDIO_CLARIFICATION_MAX_ROUNDS,
     codexMode: parsed.CODEX_MODE,
     agyBin: parsed.AGY_BIN,
     codexBin: parsed.CODEX_BIN,
