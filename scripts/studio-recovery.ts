@@ -175,7 +175,7 @@ export async function exerciseRecovery(page: Page, tmp: string) {
       const outside = path.join(run.worktree.cwd, "outside.txt");
       await page.screenshot({ path: "dist/worktree.png" });
       await button("Edit plan").click();
-      await page.locator("#edit-allowed-files").fill("invoice.ts");
+      await page.getByLabel("Allowed files (one relative path per line").fill("invoice.ts");
       const exited = once(child, "exit");
       await button("Save edits & continue").click();
       assert.equal((await exited)[0], 42);

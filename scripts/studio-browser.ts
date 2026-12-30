@@ -189,7 +189,7 @@ try {
   await page.locator(".task-row").filter({hasText:"Inspect approved worktree"}).click();
   assert.match(await page.locator(".editor-navbar").innerText(),/Real CLI/);
   await button("Edit plan").click();
-  await page.locator("#edit-steps").fill("Test validation, including empty fields.");
+  await page.getByLabel("Steps (one per line)").fill("Test validation, including empty fields.");
   await button("Save edits & continue").click();
   await page.getByText("Final status").waitFor();
   await button("New task").click();

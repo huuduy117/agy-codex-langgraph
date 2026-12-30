@@ -9,7 +9,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type {
   AgentConfigsDraft,
   AgentKey,
@@ -414,6 +414,7 @@ export function AgentConfigModal({
   onRefreshModels,
   onClose,
 }: AgentConfigModalProps) {
+  const fieldId = useId();
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -533,11 +534,11 @@ export function AgentConfigModal({
 
             <div className="agent-cfg-grid">
               <div className="field-group">
-                <label className="field-label" htmlFor="codex-sandbox-select">
+                <label className="field-label" htmlFor={fieldId + "-codex-sandbox-select"}>
                   Codex sandbox
                 </label>
                 <select
-                  id="codex-sandbox-select"
+                  id={fieldId + "-codex-sandbox-select"}
                   aria-label="Codex sandbox policy"
                   className="field-select"
                   value={runtime.codexSandbox}
@@ -559,11 +560,11 @@ export function AgentConfigModal({
               </div>
 
               <div className="field-group">
-                <label className="field-label" htmlFor="agent-timeout-select">
+                <label className="field-label" htmlFor={fieldId + "-agent-timeout-select"}>
                   Agent timeout
                 </label>
                 <select
-                  id="agent-timeout-select"
+                  id={fieldId + "-agent-timeout-select"}
                   aria-label="Agent timeout"
                   className="field-select tabular"
                   value={

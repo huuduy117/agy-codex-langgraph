@@ -25,7 +25,7 @@ function RunUsage({run}:{run:RunSnapshot}){
    let active=true;
    void fetchUsage(run.threadId).then(result=>{if(active){setError("");setData(result)}}).catch(err=>{if(active)setError(String(err))});
    return ()=>{active=false};
- },[run.threadId,run.updatedAt]);
+ },[run]);
  const display=(u:Usage)=><div className="field-group tabular">
    <div>{u.calls} calls · tokens {u.tokens??"unavailable"} ({u.tokenSamples}/{u.calls}) · USD {u.costUsd??"unavailable"} ({u.costSamples}/{u.calls})</div>
    <div>Queue {u.queueMs} ms · Waiting {u.waitMs} ms · Agents {u.agentMs} ms · Verify {u.verifyMs} ms · Integration {u.integrationMs} ms</div>

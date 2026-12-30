@@ -18,7 +18,7 @@ import {
   RotateCw,
   Sparkles,
 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { removeTaskTree, ApiRequestError, inspectRecovery, confirmRecovery, type RecoveryPreview } from "../api";
 import type {
   AgentConfigsDraft,
@@ -216,6 +216,7 @@ function PlanApprovalCard({
   payload: PlanApprovalInterrupt;
   onSubmit: (resume: Record<string, unknown>) => Promise<void>;
 }) {
+  const fieldId = useId();
   const [editing, setEditing] = useState(false);
   const [filesText, setFilesText] = useState(payload.plan.allowedFiles.join("\n"));
   const [stepsText, setStepsText] = useState(payload.plan.steps.join("\n"));
@@ -319,33 +320,33 @@ function PlanApprovalCard({
       ) : (
         <>
           <div className="field-group">
-            <label className="field-label" htmlFor="edit-allowed-files">
+            <label className="field-label" htmlFor={fieldId + "-edit-allowed-files"}>
               Allowed files (one relative path per line, no * or ?)
             </label>
             <textarea
-              id="edit-allowed-files"
+              id={fieldId + "-edit-allowed-files"}
               className="field-textarea"
               value={filesText}
               onChange={(e) => setFilesText(e.target.value)}
             />
           </div>
           <div className="field-group">
-            <label className="field-label" htmlFor="edit-steps">
+            <label className="field-label" htmlFor={fieldId + "-edit-steps"}>
               Steps (one per line)
             </label>
             <textarea
-              id="edit-steps"
+              id={fieldId + "-edit-steps"}
               className="field-textarea"
               value={stepsText}
               onChange={(e) => setStepsText(e.target.value)}
             />
           </div>
           <div className="field-group">
-            <label className="field-label" htmlFor="edit-criteria">
+            <label className="field-label" htmlFor={fieldId + "-edit-criteria"}>
               Acceptance criteria (one per line)
             </label>
             <textarea
-              id="edit-criteria"
+              id={fieldId + "-edit-criteria"}
               className="field-textarea"
               value={criteriaText}
               onChange={(e) => setCriteriaText(e.target.value)}
@@ -438,6 +439,7 @@ function EscalationCard({
   payload: HumanEscalationInterrupt;
   onSubmit: (resume: Record<string, unknown>) => Promise<void>;
 }) {
+  const fieldId = useId();
   const { instructions, extraIterations, addFiles } = draft;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -484,8 +486,8 @@ function EscalationCard({
       <div className="decision-summary">{payload.review?.issues[0] || payload.reason}</div>
       {details && <div className="decision-body">
         <strong>{payload.reason}</strong>
-        <label className="field-label" htmlFor="review-guidance">Guidance</label>
-        <textarea id="review-guidance" className="field-textarea" value={instructions} onChange={e => update({instructions:e.target.value})}/>
+        <label className="field-label" htmlFor={fieldId + "-review-guidance"}>Guidance</label>
+        <textarea id={fieldId + "-review-guidance"} className="field-textarea" value={instructions} onChange={e => update({instructions:e.target.value})}/>
         <ul>{payload.review?.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>
         <p>{payload.review?.instructions}</p>
         <strong>Verification</strong>
@@ -516,11 +518,11 @@ function EscalationCard({
       </div>
       {createPortal(<form className="composer-dock guidance" onSubmit={e => { e.preventDefault(); void handleContinue(); }}>
       <div className="field-group">
-        <label className="field-label" htmlFor="escalation-instructions">
+        <label className="field-label" htmlFor={fieldId + "-escalation-instructions"}>
           Guidance for next Codex iteration
         </label>
         <textarea
-          id="escalation-instructions"
+          id={fieldId + "-escalation-instructions"}
           className="field-textarea"
           placeholder="Explain how Codex should resolve the blocking issue"
           value={instructions}
@@ -530,11 +532,11 @@ function EscalationCard({
 
       <div style={{ display: "grid", gridTemplateColumns: "110px 1fr", gap: 8 }}>
         <div className="field-group">
-          <label className="field-label" htmlFor="escalation-extra-iter">
+          <label className="field-label" htmlFor={fieldId + "-escalation-extra-iter"}>
             Extra iterations
           </label>
           <input
-            id="escalation-extra-iter"
+            id={fieldId + "-escalation-extra-iter"}
             type="number"
             min={1}
             max={5}
@@ -546,11 +548,11 @@ function EscalationCard({
           />
         </div>
         <div className="field-group">
-          <label className="field-label" htmlFor="escalation-add-files">
+          <label className="field-label" htmlFor={fieldId + "-escalation-add-files"}>
             Append allowedFiles (optional)
           </label>
           <input
-            id="escalation-add-files"
+            id={fieldId + "-escalation-add-files"}
             type="text"
             className="field-input"
             placeholder="src/helper.ts, tests/helper.test.ts"

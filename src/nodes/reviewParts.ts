@@ -1,4 +1,3 @@
-import type { RunnableConfig } from "@langchain/core/runnables";
 import type { AgyAdapter, Verifier } from "../adapters/types.js";
 import type {
   WorkflowState,
@@ -18,7 +17,7 @@ export function reviewTarget(state: WorkflowState) {
 export function reviewPart(agy: AgyAdapter, verifier: Verifier) {
   return async (
     state: WorkflowState,
-    config: RunnableConfig,
+    config: { signal?: AbortSignal },
   ): Promise<WorkflowStateUpdate> => {
     if (!(await evidenceCurrent(state, verifier)))
       return {

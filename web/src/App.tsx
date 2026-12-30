@@ -304,7 +304,7 @@ export function App() {
 
     void loadModels(false);
 
-  }, [loadModels]);
+  }, [loadModels, upsertRun]);
 
   useEffect(() => {
     let first = true;
@@ -347,6 +347,15 @@ export function App() {
     return unsubscribe;
   }, [activeThreadId, upsertRun]);
 
+  const selectRun = useCallback((threadId: string | null) => {
+    setActiveThreadId(threadId);
+    setDetails(false);
+    setSelectedNodeId(null);
+    setStudioTab("run");
+    setCenterTab("editor");
+    setStudioCollapsed(false);
+  }, []);
+
   const handleLaunchRun = useCallback(async () => {
     if (!health?.queues) throw new Error("Connect to the updated Studio server before launching a new task.");
     const payload: CreateRunPayload = {
@@ -371,7 +380,7 @@ export function App() {
     upsertRun(run);
     selectRun(threadId);
     setDraftConfig(prev => prev.task === payload.task ? { ...prev, task: "" } : prev);
-  }, [health, draftConfig, activeWorkspace, agentConfigs, runtimeSettings, upsertRun]);
+  }, [health, draftConfig, activeWorkspace, agentConfigs, runtimeSettings, upsertRun, selectRun]);
 
   const handleChangeAgentConfig = useCallback(
     (key: AgentKey, patch: Partial<AgentSettingDraft>) => {
@@ -408,14 +417,6 @@ export function App() {
     setStudioTab("inspect");
   }, []);
 
-  function selectRun(threadId: string | null) {
-    setActiveThreadId(threadId);
-    setDetails(false);
-    setSelectedNodeId(null);
-    setStudioTab("run");
-    setCenterTab("editor");
-    setStudioCollapsed(false);
-  }
   const mode = activeRun ?? draftConfig;
   const groups = new Map<string, RunSnapshot[]>();
   for (const run of runs) {

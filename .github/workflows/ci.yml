@@ -35,8 +35,7 @@ jobs:
           echo "2f83e123eaa339172d06548ed726a969d774965b4ddc76cad314959080c2337e  $archive" | sha256sum -c -
           mkdir "$RUNNER_TEMP/ec"
           tar xzf "$archive" -C "$RUNNER_TEMP/ec"
-          checker=$(find "$RUNNER_TEMP/ec" -type f -name editorconfig-checker-linux-amd64 -print -quit)
-          git ls-files -z -- '*.ts' '*.tsx' '*.css' '*.yml' | xargs -0 "$checker"
+          git ls-files -z -- '*.ts' '*.tsx' '*.css' '*.yml' | xargs -0 "$RUNNER_TEMP/ec/editorconfig-checker"
       - name: Typecheck and build
         if: matrix.check == 'types-build'
         run: |
