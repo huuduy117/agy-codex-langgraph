@@ -1,6 +1,6 @@
 # AGY + Codex Multi-Agent Workflow (LangGraph.js)
 
-Multi-Agent Workflow bằng **TypeScript (strict ESM)** và **LangGraph.js** kết hợp giữa **AGY (Antigravity)** (`agy_planner`, `agy_reviewer`), **Codex** (`codex_worker`) và **Deterministic Verifier** (`verify_node` — không dùng LLM), được điều phối qua một **State trung tâm** có kiểm soát schema bằng Zod v4, hỗ trợ vòng lặp tự sửa lỗi (reflection loop), guardrail `allowedFiles`, checkpointer theo `thread_id` và 2 cổng Human-in-the-Loop dùng `interrupt()`.
+Multi-Agent Workflow bằng **TypeScript (strict ESM)** và **LangGraph.js** kết hợp giữa **AGY (Antigravity)** (`agy_planner`, `agy_reviewer`), **Codex** (`codex_worker`) và **Deterministic Verifier** (`verify_node` — không dùng LLM), được điều phối qua một **State trung tâm** có kiểm soát schema bằng Zod v4, hỗ trợ vòng lặp tự sửa lỗi (reflection loop), guardrail `allowedFiles`, checkpointer theo `thread_id` và các cổng Human-in-the-Loop dùng `interrupt()`.
 
 ---
 
@@ -8,14 +8,29 @@ Multi-Agent Workflow bằng **TypeScript (strict ESM)** và **LangGraph.js** k�
 
 ```mermaid
 flowchart TD
-    START([START]) --> agy_planner
+    START([START]) -->|Off| agy_planner
+    START -->|Auto / Always| requirements_context
+    requirements_context -->|clear| agy_planner
+    requirements_context --> clarify
+    clarify -->|ready| agy_planner
+    clarify -->|ask| read_requirement
+    read_requirement -->|verified| clarify
+    read_requirement -->|needs user| question_gate
+    question_gate -->|answer| clarify
+    agy_planner -->|Epic draft| END
     agy_planner --> human_plan_gate
     human_plan_gate -->|approve / edit / autoApprovePlan| prepare_workspace
-    prepare_workspace --> codex_worker
+    prepare_workspace -->|Real CLI| write_tests --> codex_worker
+    prepare_workspace -->|Dry-run| codex_worker
     human_plan_gate -->|reject -> FAILED| END([END])
     codex_worker --> verify_node
     verify_node --> agy_reviewer
-    agy_reviewer -->|"APPROVE & verifyResult.passed === true -> DONE"| END
+    agy_reviewer -->|Approved Dry-run| END
+    agy_reviewer -->|Approved Real CLI| prepare_ci --> await_ci
+    await_ci -->|failed with log| human_escalation
+    await_ci -->|passed| final_gate
+    final_gate -->|integrate| END
+    await_ci -->|passed without final review| END
     agy_reviewer -->|"REVISE & iteration < maxIterations"| prepare_workspace
     agy_reviewer -->|"BLOCKED or iteration >= maxIterations"| human_escalation
     human_escalation -->|"continue (+extraIterations, guidance, addAllowedFiles)"| prepare_workspace
@@ -57,15 +72,19 @@ tests/                             # Unit & integration tests bằng Vitest
 
 ---
 
-## Cài đặt & Kiểm thử nhanh
+## Clarification và bàn giao CI
+
+- Mặc định `STUDIO_CLARIFICATION_MODE=off`. Studio cho chọn Off, Auto hoặc Always cho từng task và bản nháp Epic. Giới hạn mặc định 8 câu, đặt bằng `STUDIO_CLARIFICATION_MAX_ROUNDS`. Auto đang thí điểm. Subagent chỉ chốt dữ kiện khớp nguồn. Quyết định thiếu căn cứ chuyển đến người dùng.
+- Trong Studio, xem lại câu trả lời trước khi sửa. Sửa một câu làm mất hiệu lực các quyết định phụ thuộc phía sau. Khi phục hồi, kiểm tra diff và ID yêu cầu chưa biết kết quả trước khi bấm Resume. Thử lại có thể bị tính phí thêm.
+- Duyệt file test trong phạm vi. Worker viết test trước, workflow giữ hash test qua bước triển khai. Real CLI kiểm tra phạm vi Git và chờ bằng chứng CI. Người vận hành push commit được hiển thị trong thẻ CI, đối chiếu SHA, URL job, RED trên base và GREEN với cùng test. Epic cần URL job riêng cho bản tích hợp. Xác nhận thủ công, Studio chưa truy vấn nhà cung cấp CI.
+- CI báo lỗi cần có assertion, stack trace hoặc vị trí lỗi cụ thể. Chỉ sửa phần liên quan và chờ CI cho SHA mới. Không chạy suite toàn cục ở local. Với logic phức tạp, API targeted chỉ chấp nhận một file bị ảnh hưởng, giới hạn output và một lần thử lại có giải thích. Nếu chưa rõ nguyên nhân, dừng ngay sau lần lỗi đầu.
+
+## Cài đặt
 
 Yêu cầu: **Node.js >= 22** (đã kiểm chứng trên Node `v26.14.0`, `npm 11.21.3`, Git `2.56.1`).
 
 ```powershell
 npm install
-npm run typecheck
-npm test
-npm run build
 ```
 
 ---
@@ -170,17 +189,9 @@ Cơ sở dữ liệu chứa nội dung công việc, câu lệnh kiểm tra, log
 
 CLI độc lập vẫn mặc định dùng bộ nhớ. Để dùng SQLite với CLI, đặt `CHECKPOINTER_PROVIDER=sqlite` và `CHECKPOINTER_CONNECTION_STRING` trỏ đến tệp khác. PostgreSQL cần truyền driver vào `createCheckpointer`.
 
-## 5. Kiểm thử
+## 5. Kiểm thử trên CI
 
-```powershell
-npm run typecheck
-npm test
-npm run build
-npm run ui:build
-# Dùng Chrome có sẵn hoặc bỏ biến này và chạy npx playwright install chromium
-$env:BROWSER_CHANNEL = "chrome"
-npm run test:studio
-```
+Push hoặc mở PR để chạy `.github/workflows/ci.yml` gồm lint, format, typecheck, build, bộ kiểm thử đầy đủ và Chrome.
 
 Kịch bản trình duyệt dùng server cổng ngẫu nhiên, SQLite tạm và adapter mô phỏng, kể cả khi kiểm tra nhãn Real CLI. Ảnh nằm trong `dist/`. Để tự kiểm tra Retry, chọn Dry-run, Scenario escalate, Max 1 iter, duyệt kế hoạch rồi bấm Retry hai lần. Kết quả là DONE 3/3 trên cùng thread.
 
@@ -190,20 +201,20 @@ Với CLI thật và Studio Real CLI, Plan Gate hiển thị các đường dẫ
 
 Tìm kiếm dựa trên Git index trong thư mục đã chọn, tên và ký hiệu JS/TS, import tương đối cùng alias trong `tsconfig.json` tại đó. Tối đa 4.000 file nguồn, 128 KiB mỗi file, 8 MiB nội dung và ba bước phụ thuộc. Kết quả là gợi ý tĩnh, có thể thiếu import động, cấu hình kế thừa hoặc caller nằm ngoài thư mục đã chọn. Mở từ gốc repo khi thay đổi nhiều module. Bộ thu thập chỉ gửi metadata đường dẫn và lý do vào prompt. Studio Dry-run và CLI Dry-run tự duyệt bỏ qua phân tích thực tế.
 
-Sau restart, mở lại task đang chờ để xem thông tin đã lưu. Nếu thiếu ngữ cảnh trong phiên cũ, kiểm tra thủ công hoặc tạo task mới. Chạy `npm test -- tests/nodes tests/adapters` và `npm run ui:build` rồi `npm run test:studio` để thử Plan Gate và khôi phục với Git tạm.
+Sau restart, mở lại task đang chờ để xem thông tin đã lưu. Nếu thiếu ngữ cảnh trong phiên cũ, kiểm tra thủ công hoặc tạo task mới.
 
 ### Kiểm tra bắt buộc và duyệt bằng chứng
 
-Đặt `STUDIO_GATES` trong môi trường tin cậy của server hoặc CLI trước khi tạo task Real CLI. Khi bật, chỉ chạy lệnh trong danh sách này cho Verify. Ví dụ cho repo TypeScript có thư mục web
+Đặt `STUDIO_GATES` trong môi trường tin cậy của server hoặc CLI trước khi tạo task Real CLI. Tên các job dùng để đối chiếu khi bàn giao CI. Ví dụ cho repo TypeScript có thư mục web
 
 ```powershell
 $env:STUDIO_GATES='{"checks":[{"name":"Types","command":"npm run typecheck"},{"name":"Unit","command":"npm test"},{"name":"Build","command":"npm run build"},{"name":"Web","command":"npm run ui:build","paths":["web/"]}],"manual":[]}'
 ```
 
-- Mục không chỉ định `criteria` áp dụng cho toàn bộ tiêu chí. `criteria:[1,2]` áp dụng cho AC-1 và AC-2 theo thứ tự trong plan đã duyệt. `paths` là các tiền tố đường dẫn trong Git. Nếu chưa xác định được file đã đổi, chạy toàn bộ. Thêm lint, test API, E2E, migration theo lệnh có thật của từng repo. Không dùng chính bộ thử trình duyệt làm lệnh đệ quy bên trong nó.
+- Cấu hình pipeline tại repo đích để thực thi các job đã khai báo.
 - Dùng `manual:[2]` hoặc thêm `[manual]` trước tiêu chí để yêu cầu ghi bằng chứng tại Action Card. Chọn **Run checks again** để kiểm tra lại mà không gọi worker. Khi chạy CLI, nhập `confirm` và mô tả kiểm tra, `recheck` hoặc `abort`. Xem từng kết quả trong Checks.
 - Thiếu lệnh, vi phạm phạm vi hoặc lệnh tự thay đổi code sẽ khóa duyệt. Kiểm tra file, khôi phục thủ công nếu thích hợp và chạy lại Verify. Đổi chính sách thì tạo task mới. Giữ nguyên cấu hình cho lần chạy đang chờ khi restart. Không đặt khóa truy cập trong lệnh hoặc bằng chứng.
-- Khi không đặt `STUDIO_GATES`, giữ cấu hình `VERIFY_COMMANDS` cũ. Dry-run vẫn mô phỏng. Giới hạn hiện tại là lệnh kiểm tra phải được người vận hành lựa chọn đúng cho dự án, kết quả thành công của lệnh không tự chứng minh mọi yêu cầu nghiệp vụ.
+- Cấu hình `VERIFY_COMMANDS` cũ được giữ để tương thích. Real CLI luôn chuyển kiểm thử toàn cục sang CI. Dry-run dùng dữ liệu mô phỏng.
 
 ### Worktree Git riêng cho task
 
@@ -269,9 +280,9 @@ $env:STUDIO_BUDGET='{"task":{"calls":8,"ms":600000},"epic":{"calls":40}}'
 $env:STUDIO_RETENTION_DAYS='30'
 ```
 
-- `calls` tính cả lần gọi lại do sai schema. `ms` cộng thời gian các bước agent, Verify và tích hợp đã đo. `tokens` và `usd` là giới hạn tùy chọn. Nếu thiếu dữ liệu ở giới hạn đang dùng, luồng sẽ dừng trước lượt gọi tiếp theo. Giới hạn kiểm tra giữa các lượt gọi. Một lệnh đã chạy có thể vượt ngân sách trước khi trả thông tin. Lượt đề xuất phân rã bằng AGY trước khi tạo Epic nằm ngoài ngân sách các task.
+- `calls` tính cả lần gọi lại do sai schema. `ms` cộng thời gian các bước agent, Verify và tích hợp đã đo. `tokens` và `usd` là giới hạn tùy chọn. Nếu thiếu dữ liệu ở giới hạn đang dùng, luồng sẽ dừng trước lượt gọi tiếp theo. Giới hạn kiểm tra giữa các lượt gọi. Một lệnh đã chạy có thể vượt ngân sách trước khi trả thông tin. Ngân sách chung của Epic bao gồm các lượt làm rõ và lập bản nháp cha được liên kết.
 - Khi chạm hạn mức, kiểm tra báo cáo và chọn Stop run hoặc cập nhật hạn mức của người vận hành, khởi động lại với cùng SQLite rồi chọn Recheck budget. CLI mặc định lưu trong bộ nhớ. Tránh khởi chạy lại lệnh đang ghi khi chưa đối chiếu thay đổi.
 - Chọn Runs hoặc Checks rồi Export JSON. API `GET /api/runs/<threadId>/report` xuất số liệu tổng hợp. Giá chỉ tính khi có model, chi phí USD và phiên bản giá từ phần metadata của adapter. Thiếu mẫu thì tổng tương ứng là null. Không dùng kết quả mô phỏng để dự toán chi phí thực.
 - Lịch sử mặc định 50 lượt mỗi trang. API hỗ trợ `queueId`, `before` dạng ISO UTC, `limit` từ 1 đến 100 và `offset`. Hàng đợi hoạt động độc lập với trang đang xem. Run cũ không có sự kiện đo chi tiết.
 - Mặc định giữ lịch sử ít nhất 30 ngày. Sau đó có thể chọn Delete saved history trong Runs và xác nhận để xóa cả checkpoint của run đã kết thúc. Không tự dọn. Run còn chờ, đang chặn hàng đợi, thuộc Epic hoặc còn worktree được bảo vệ. Trước khi dọn, đóng Studio để SQLite hoàn tất ghi và sao lưu DB. Thử phục hồi trên một **bản sao** tại đường dẫn khác qua STUDIO_DB_PATH. Dùng cùng cấu hình và kiểm tra trạng thái trước khi Resume.
-- Thử tải cục bộ trên DB tạm bằng `$env:STUDIO_LOAD_TEST='1'` rồi `npm run test:studio`. Kết quả lưu tại `dist/acceptance/phase8/load.json`. Các kịch bản hồi quy trình duyệt dùng server riêng trong lúc server thử tải phục vụ các lượt đọc nền.
+- Thử tải trong job CI trên DB tạm bằng `$env:STUDIO_LOAD_TEST='1'` rồi `npm run test:studio`. Kết quả lưu tại `dist/acceptance/phase8/load.json`. Các kịch bản hồi quy trình duyệt dùng server riêng trong lúc server thử tải phục vụ các lượt đọc nền.

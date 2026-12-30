@@ -46,6 +46,7 @@ export async function exerciseHandoff(browser:Browser,tmp:string){
     await page.getByLabel("Clarification mode").selectOption("always");
     await page.getByLabel("Max iterations").selectOption("1");
     await page.getByLabel("Workflow task prompt").fill("Fix access.cjs");
+    page.once("dialog",dialog=>dialog.message().endsWith("Source workspace: "+f.root)?dialog.accept():dialog.dismiss());
     await button("Launch workflow run").click();
     await page.getByLabel("Your answer",{exact:true}).fill(goal);
     await button("Send answer").click();
@@ -70,5 +71,9 @@ export async function exerciseHandoff(browser:Browser,tmp:string){
     assert.equal(done.state.tdd.hash,before.state.tdd.hash);
     assert.deepEqual(codex.calls.map(c=>c.phase),["tests","implementation"]);
     await page.screenshot({path:"dist/ci-integrated.png"});
+  }catch(error){
+    console.error("Handoff failure",await page.locator(".hitl-error,[role=alert]").allTextContents());
+    await page.screenshot({path:"dist/ci-integrated.png"});
+    throw error;
   }finally{await page.close();await server.close();}
 }
