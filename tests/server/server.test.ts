@@ -672,6 +672,11 @@ it("5A/E/G recovers an Epic interview, seals the parent and charges the group on
   const child=await (await fetch(baseUrl+"/api/runs/"+threads[1])).json();
   expect(child.epic.parent).toEqual({threadId,revision:q.revision});
   expect(child.epic.criteria).toContain(answer.text);
+  await waitForRunStatus(baseUrl,threads[0],["paused","failed"]);
+  await post(baseUrl,"runs/"+threads[0]+"/stop");
+  expect((await post(baseUrl,endpoint+"/retire")).status).toBe(200);
+  expect((await post(baseUrl,"runs",input)).status).toBe(409);
+  await waitForRunStatus(baseUrl,threads[1],["stopped"]);
   input.epic.parent.revision++;
   expect((await post(baseUrl,"runs",input)).status).toBe(409);
 },30000);

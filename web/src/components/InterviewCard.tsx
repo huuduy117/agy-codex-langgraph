@@ -85,6 +85,7 @@ export function Specification({run}:{run:RunSnapshot}){
 
 export function CiCard({value,submit}:{value:CiInterrupt;submit:Submit}){
   const [sha,setSha]=useState(value.sha);
+  const [epicUrl,setEpicUrl]=useState("");
   const [url,setUrl]=useState("");
   const [failed,setFailed]=useState(false);
   const [log,setLog]=useState("");
@@ -92,13 +93,14 @@ export function CiCard({value,submit}:{value:CiInterrupt;submit:Submit}){
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const valid=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)&&/^https:\/\/[^@\s]+$/.test(url)&&confirmed&&
+    (failed||!value.epic||(/^https:\/\/[^@\s]+$/.test(epicUrl)&&epicUrl!==url))&&
     (!failed||/(?:AssertionError|expected .+ (?:to|but)|\bat .+:\d+|[\w./-]+:\d+|error TS\d+)/i.test(log));
   const send=async(abort=false)=>{
     if(busy)return;
     setBusy(true);
     const {version,base,testHash}=value;
     try{await submit(abort?{action:"abort",version}:{version,confirmed,sha,url,
-      ...(failed?{action:"failed",log}:{action:"passed",...(testHash?{proof:{base,testHash,red:"assertion",green:true}}:{})})});}
+      ...(failed?{action:"failed",log}:{action:"passed",...(value.epic?{epicUrl}:{}),...(testHash?{proof:{base,testHash,red:"assertion",green:true}}:{})})});}
     catch(e){setError(String(e));setBusy(false);}
   };
   return <section className="hitl-card interview-card" aria-label="CI handoff">
@@ -116,7 +118,9 @@ export function CiCard({value,submit}:{value:CiInterrupt;submit:Submit}){
       <label><input type="checkbox" checked={failed} onChange={e=>{setFailed(e.target.checked);setConfirmed(false);}}/> CI failed</label>
       {failed?<textarea aria-label="CI error" className="field-textarea" value={log} maxLength={4000}
         onChange={e=>{setLog(e.target.value);setConfirmed(false);}} placeholder="Failing assertion, stack trace or file:line"/>:
-        <><div>{value.checks.join(" · ")}</div>
+        <>{value.epic&&<input className="field-input" aria-label="Epic CI job URL" placeholder="Separate Epic CI job URL for this SHA" value={epicUrl}
+          onChange={e=>{setEpicUrl(e.target.value.trim());setConfirmed(false);}}/>}
+        <div>{value.checks.join(" · ")}</div>
         {value.testHash&&<small>RED assertion on {value.base} · GREEN with unchanged tests {value.testHash}</small>}</>}
       <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
         {failed?" I checked the error for this SHA":" I confirmed all listed checks for this SHA"}</label>

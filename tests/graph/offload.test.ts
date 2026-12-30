@@ -88,3 +88,58 @@ it("3G observes the intended assertion on the base and GREEN with an unchanged t
   await assertTestsFrozen(root,receipt);
   expect((await execute()).exitCode).toBe(0);
 }));
+
+it("5A restores a completed model result before its node checkpoint without another send",()=>fixture(async(root,_git,v)=>{
+  const {RunStore}=await import("../../src/persistence/runStore.js");
+  const {Meter}=await import("../../src/observability/metrics.js");
+  const db=path.join(root,"resume.db");
+  const agy=new MockAgyAdapter({onPlan:()=>plan});
+  const config={configurable:{thread_id:"recover"},durability:"sync" as const};
+  for(const initial of [true,false]){
+    const store=new RunStore(db);
+    try{
+      const meter=new Meter({events:[]},{},undefined,undefined,undefined,{},store.results("recover"));
+      const graph=createWorkflowGraph({...meter.adapters({agy,codex:new MockCodexAdapter(),verifier:v}),
+        checkpointer:store.saver,repoContextCollector:async()=>"",logger:{log(event){
+          if(initial&&event.node==="agy_planner")throw Error("lost before checkpoint");
+        }}});
+      if(initial)await expect(graph.invoke({task:"x",repoPath:root},config)).rejects.toThrow("lost before checkpoint");
+      else expect((await graph.invoke(null,config)).plan).toEqual(plan);
+    }finally{store.saver.db.close();}
+  }
+  expect(agy.planCalls.length).toBe(1);
+}));
+it("5H/I SQLite keeps test hashes, CI identity and targeted retry count",()=>fixture(async(root,git,v)=>{
+ const {RunStore}=await import("../../src/persistence/runStore.js");
+ const {validateCi}=await import("../../src/nodes/offload.js");
+ const db=path.join(root,".git","ci.sqlite");
+ const file="x.test.ts";
+ const codex=new MockCodexAdapter({onExecute:async input=>{
+   const name=input.phase==="tests"?file:"x.ts";
+   await writeFile(path.join(root,name),name);
+   return {status:"COMPLETED",modifiedFiles:[name],summary:"edited"};
+ }});
+ const config={configurable:{thread_id:"ci"},durability:"sync" as const};
+ const build=(store:InstanceType<typeof RunStore>)=>createWorkflowGraph({agy:new MockAgyAdapter({scenario:"approve",onPlan:()=>plan}),
+   codex,verifier:v,offload:true,checkpointer:store.saver,repoContextCollector:async()=>""});
+ let store=new RunStore(db);
+ try{
+   const result=await build(store).invoke({task:"x",repoPath:root,autoApprovePlan:true,maxIterations:1},config);
+   expect(result.ci?.status).toBe("awaiting_ci");
+   const req={file,reason:"complex logic",affected:[file],repoPath:root};
+   const fail=async()=>({stdout:"",stderr:"AssertionError",exitCode:1,aborted:false,timedOut:false,durationMs:1});
+   const first=await runTargeted(req,undefined,fail);
+   const targeted=await runTargeted({...req,fix:"specific correction"},first,fail);
+   store.save({threadId:"ci",targeted} as import("../../src/server.js").RunSnapshot);
+   store.saver.db.close();
+   store=new RunStore(db);
+   await expect(runTargeted({...req,fix:"third"},store.get("ci")!.targeted,fail)).rejects.toThrow();
+   const s=(await build(store).getState(config)).values as import("../../src/state/workflowState.js").WorkflowState;
+   expect(s.ci).toEqual(result.ci);
+   const wrong=git("commit-tree",git("rev-parse","HEAD^{tree}"),"-p","HEAD","-m","wrong");
+   await expect(validateCi(s,{version:s.ci!.version,sha:wrong,url:"https://ci.example/42",confirmed:true,action:"passed"})).rejects.toThrow(/Wrong CI/);
+   await writeFile(path.join(root,file),"changed");
+   await expect(assertTestsFrozen(root,s.tdd!)).rejects.toThrow();
+   expect(codex.calls).toHaveLength(2);
+ }finally{store.saver.db.close();}
+}));

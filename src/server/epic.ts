@@ -140,7 +140,7 @@ export function replacement(
   all: RunSnapshot[],
 ) {
   const m = run.epic;
-  if (!m || m.replacedBy || !["failed", "stopped"].includes(run.runStatus))
+  if (run.retired || !m || m.replacedBy || !["failed", "stopped"].includes(run.runStatus))
     throw Error("Only a failed or stopped Epic task can be replaced");
   const affected = all.filter(
     (r) => r.epic?.depends.includes(run.threadId) && !r.epic.replacedBy,

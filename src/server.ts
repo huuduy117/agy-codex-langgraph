@@ -102,6 +102,7 @@ export interface ResolvedRunAgentConfigs {
 export interface RunSnapshot {
   metrics?:Metrics;
   graphVersion?:number;
+  retired?:boolean;
   draftEpic?:boolean;
   proposal?:z.infer<typeof EpicSchema>;
   targeted?:Targeted;
@@ -643,7 +644,7 @@ export async function createWorkflowServer(
       for(const member of members)await gitAt(tree.root,"merge-base","--is-ancestor",member.snapshot.state.integration!.integrated!,sha);
       const {verifyResult}=await verifier.verify({repoPath,baseline,iteration:1,plan:{steps:["Verify Epic"],acceptanceCriteria:["All Epic checks"],allowedFiles:m.files}});
       if(await gitAt(tree.root,"rev-parse","HEAD")!==sha)throw Error("Target changed during Epic verification");
-      if(!options.adapterFactory && (run.state.ci?.status!=="passed"||run.state.ci.sha!==sha))
+      if(!options.adapterFactory && (run.state.ci?.status!=="passed"||run.state.ci.sha!==sha||!run.state.ci.epicUrl||run.state.ci.epicUrl===run.state.ci.url))
         throw Error("Missing CI evidence for integrated Epic");
       m.overall={sha,passed:verifyResult.passed,summary:options.adapterFactory?verifyResult.summary:"Manual CI confirmation for integrated Epic "+sha};
     }catch(error){m.overall={sha,passed:false,summary:redactLog(String(error))};}
@@ -1092,7 +1093,7 @@ export async function createWorkflowServer(
           const parent=params.epic.parent;
           if(parent||sessions.get(params.epic.id)?.snapshot.draftEpic){
             const draft=parent&&sessions.get(parent.threadId)?.snapshot;
-            if(!draft?.proposal||draft.queueId!==queueId||draft.task!==params.task||draft.runStatus!=="done"||
+            if(!draft?.proposal||draft.retired||draft.queueId!==queueId||draft.task!==params.task||draft.runStatus!=="done"||
                params.epic.id!==draft.threadId||parent?.revision!==draft.proposal.parent?.revision||
                draft.proposal.criteria.some(ac=>!params.epic!.criteria.includes(ac)))
               return sendJson(res,409,{error:"Stale Epic or missing parent criteria. Review the draft again."});
@@ -1106,7 +1107,7 @@ export async function createWorkflowServer(
           if(parent){
             try{await checkResume(sessions.get(parent.threadId)!.snapshot);}
             catch(error){return sendJson(res,409,{error:String(error)});}
-            if(localRuns(queueId).some(s=>s.snapshot.epic?.id===params.epic!.id))
+            if(sessions.get(parent.threadId)!.snapshot.retired||localRuns(queueId).some(s=>s.snapshot.epic?.id===params.epic!.id))
               return sendJson(res,409,{error:"Draft already approved."});
           }
           const children=runs.map(createSession);
@@ -1136,7 +1137,7 @@ export async function createWorkflowServer(
         return;
       }
 
-      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(events|resume|stop|logs|recovery|cleanup|replace|report|history|targeted))?$/.exec(
+      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(events|resume|stop|logs|recovery|cleanup|replace|report|history|retire|targeted))?$/.exec(
         pathname
       );
 
@@ -1157,6 +1158,24 @@ export async function createWorkflowServer(
           return;
         }
 
+        if(subRoute==="retire"&&req.method==="POST"){
+          const parent=session.snapshot;
+          const members=localRuns(parent.queueId).filter(s=>s.snapshot.epic?.parent?.threadId===threadId);
+          if(!parent.proposal||parent.retired||members.some(s=>!["queued","failed","stopped","done"].includes(s.snapshot.runStatus)))
+            return sendJson(res,409,{error:"Finish or stop active children before revising this Epic."});
+          const updates=[session,...members].map(({snapshot:s}):RunSnapshot=>({
+            ...s,updatedAt:new Date().toISOString(),retired:true,
+            runStatus:s.runStatus==="queued"?"stopped":s.runStatus,
+          }));
+          store.saveAll(updates);
+          for(const update of updates){
+            const current=sessions.get(update.threadId)!;
+            Object.assign(current.snapshot,update);
+            announce(update);broadcastSse(current,"snapshot",update);
+          }
+          dispatch(parent.queueId);
+          return sendJson(res,200,{retired:true});
+        }
         if(subRoute==="targeted" && req.method==="POST"){
           const run=session.snapshot;
           const pending=run.pendingInterrupt;
@@ -1313,7 +1332,11 @@ export async function createWorkflowServer(
           if(pending.type==="ci"){
             if(session.workers.size)return sendJson(res,409,{error:"Wait for the active check."});
             let choice;
-            try{choice=await validateCi(session.snapshot.state as WorkflowState,body);}
+            try{
+              choice=await validateCi(session.snapshot.state as WorkflowState,body);
+              if(pending.epic&&choice.action==="passed"&&(!choice.epicUrl||choice.epicUrl===choice.url))
+                throw Error("Provide a distinct Epic CI job for this SHA.");
+            }
             catch(e){return sendJson(res,e instanceof z.ZodError?400:409,{error:"Provide current CI evidence for the reviewed commit."});}
             if(session.snapshot.pendingInterrupt!==pending || session.snapshot.runStatus!=="paused")
               return sendJson(res,409,{error:"CI decision already handled."});

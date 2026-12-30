@@ -138,7 +138,7 @@ export function EpicView({
               <option value="off">Off</option><option value="auto">Auto</option><option value="always">Always</option>
             </select>
           </label>
-          {runs.filter(r=>r.repoPath===workspace&&r.proposal&&!runs.some(child=>child.epic?.id===r.threadId)).map(r=>
+          {runs.filter(r=>r.repoPath===workspace&&!r.retired&&r.proposal&&!runs.some(child=>child.epic?.id===r.threadId)).map(r=>
             <button key={r.threadId} className="btn" onClick={()=>{setTitle(r.task);setDraft(JSON.stringify(r.proposal,null,2));}}>Review draft · {r.task}</button>)}
           <button
             className="btn"
@@ -213,6 +213,12 @@ export function EpicView({
               {items[0]!.repoPath} · {version.slice(0, 8)} · {first.slots}{" "}
               slot(s)
             </small>
+            {items[0]?.retired?<p>Archived · pending tasks cancelled</p>:first.parent&&
+              <button className="btn" disabled={busy} onClick={()=>void send(async()=>{
+                if(!window.confirm("Archive this Epic and cancel all queued children? Integrated changes stay in Git. Review and approve a new draft to continue."))return;
+                await postEpic("/api/runs/"+first.id+"/retire",{});
+                setTitle(first.title);setDraft("");
+              })}>Revise Epic and cancel queued tasks</button>}
             {result && (
               <p>
                 {result.sha.slice(0, 10)} · {result.summary}

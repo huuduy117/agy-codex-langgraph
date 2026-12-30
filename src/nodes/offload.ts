@@ -16,10 +16,10 @@ import {evidenceCurrent} from "./qualityGate.js";
 export interface TestReceipt {files:string[];hash:string}
 export interface CiState {
   status:"awaiting_ci"|"failed"|"passed"; version:string;sha:string;tree:string;base:string;
-  files:string[];url?:string;log?:string;
+  epicUrl?:string;files:string[];url?:string;log?:string;
 }
 export interface CiInterrupt extends CiState {
-  type:"ci";testHash?:string;checks:string[];summary:string;specVersion?:number;
+  type:"ci";epic?:boolean;testHash?:string;checks:string[];summary:string;specVersion?:number;
 }
 const digest=(s:string)=>createHash("sha256").update(s).digest("hex");
 export function testPlan(plan:Plan){
@@ -75,7 +75,7 @@ const receipt={version:z.string().uuid(),sha,url:z.string().url().max(1500).rege
 const proof=z.strictObject({base:sha,red:z.literal("assertion"),green:z.literal(true),testHash:z.string().regex(/^[a-f0-9]{64}$/)});
 export const CiChoice=z.discriminatedUnion("action",[
   z.strictObject({action:z.literal("abort"),version:z.string().uuid()}),
-  z.strictObject({action:z.literal("passed"),...receipt,proof:proof.optional()}),
+  z.strictObject({action:z.literal("passed"),...receipt,epicUrl:receipt.url.optional(),proof:proof.optional()}),
   z.strictObject({action:z.literal("failed"),...receipt,log:z.string().trim().max(4000)
     .regex(/(?:AssertionError|expected .+ (?:to|but)|\bat .+:\d+|[\w./-]+:\d+|error TS\d+)/i)}),
 ]);
@@ -119,7 +119,7 @@ export async function validateCi(s:WorkflowState,input:unknown){
 }
 export function awaitCi(deps:WorkflowGraphDeps){
   return async(s:WorkflowState):Promise<WorkflowStateUpdate>=>{
-    const payload:CiInterrupt={type:"ci",...s.ci!,testHash:s.tdd?.hash,summary:s.codexResult?.summary??"",
+    const payload:CiInterrupt={type:"ci",epic:!!deps.epic,...s.ci!,testHash:s.tdd?.hash,summary:s.codexResult?.summary??"",
       checks:["lint","format","typecheck","build","full suite",...(deps.ciChecks??[])],
       specVersion:currentSpec(s.clarification)?.version};
     const choice=await validateCi(s,interrupt(payload));
@@ -131,6 +131,7 @@ export function awaitCi(deps:WorkflowGraphDeps){
       ci:{...ci,status:"failed",log:choice.log},status:"AWAITING_APPROVAL",
       review:{decision:"BLOCKED",instructions:"Fix only this CI error: "+choice.log,issues:[choice.log]},
     };
-    return {ci:{...ci,status:"passed"},status:deps.integration?"AWAITING_FINAL":"DONE"};
+    if(deps.epic&&(!choice.epicUrl||choice.epicUrl===choice.url))throw Error("Separate Epic CI job required");
+    return {ci:{...ci,epicUrl:choice.epicUrl,status:"passed"},status:deps.integration?"AWAITING_FINAL":"DONE"};
   };
 }
