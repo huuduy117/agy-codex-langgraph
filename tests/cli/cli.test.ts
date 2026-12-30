@@ -1,4 +1,6 @@
 import path from "node:path";
+import { DeterministicVerifier } from "../../src/verify/verifier.js";
+import { loadEnvConfig } from "../../src/config/env.js";
 import { describe, expect, it } from "vitest";
 import { parseCliArgs, runCli, type CliIO } from "../../src/cli.js";
 
@@ -155,8 +157,9 @@ it("requests new evidence per revision and recovers from invalid quality input",
   try {
     execFileSync("git",["init","-q",repo]);
     const scripted=createScriptedIO(["invalid","confirm"," ","confirm","Evidence A","confirm","Evidence B"]);
+    const env={AGY_MODE:"mock",CODEX_MODE:"mock",STUDIO_GATES:JSON.stringify({checks:[{name:"Node",command:"node -v"}],manual:[1]})};
     const code=await runCli(["--repo",repo,"--task","Check","--auto-approve"],{
-      io:scripted.io,env:{AGY_MODE:"mock",CODEX_MODE:"mock",STUDIO_GATES:JSON.stringify({checks:[{name:"Node",command:"node -v"}],manual:[1]})}
+      io:scripted.io,env,verifier:new DeterministicVerifier(loadEnvConfig(env))
     });
     expect(code).toBe(0);
     expect(scripted.stderr).toHaveLength(2);
