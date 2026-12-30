@@ -28,6 +28,9 @@ export async function exerciseBudget(page:Page,dir:string){
   const result=await(await fetch(api+"/report")).json();
   assert.equal(result.usage.calls,5);
   assert.equal(result.usage.costUsd,null);
+  assert.equal(result.questions,0);
+  assert.equal(result.usage.incomplete,0);
+  assert(result.usage.waitMs>0);
   assert(!JSON.stringify(result).includes("Sample budget task"));
   await page.screenshot({path:"dist/budget-resumed.png"});
  }finally{await server.close()}

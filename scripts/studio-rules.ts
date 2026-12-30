@@ -84,6 +84,18 @@ export async function exerciseRules(page: Page, dir: string) {
     );
     await button("Reject").click();
     await button("Resume queue").waitFor();
+    await button("Resume queue").click();
+    const post=(route:string,data:unknown)=>fetch(server.baseUrl+"/api/"+route,{method:"POST",
+      headers:{"content-type":"application/json"},body:JSON.stringify(data)});
+    const {threadId}=await (await post("epics/plan",{task:"Policy review",repoPath:f.root,clarificationMode:"always"})).json();
+    const read=async()=> (await fetch(server.baseUrl+"/api/runs/"+threadId)).json();
+    for(let i=0;i<200&&!(await read()).pendingInterrupt;i++)await page.waitForTimeout(50);
+    const question=(await read()).pendingInterrupt;
+    assert.equal(question.type,"clarification");
+    await writeFile(path.join(f.root,"architecture.md"),"@require client=changed");
+    assert.equal((await post("runs/"+threadId+"/resume",{action:"answer",questionId:question.questionId,
+      revision:question.revision,text:"stale"})).status,409);
+    assert.equal((await read()).pendingInterrupt.questionId,question.questionId);
   } finally {
     await server.close();
   }

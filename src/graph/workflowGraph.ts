@@ -63,6 +63,9 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
   const steps=interviewSteps(deps);
   const entry=deps.interview && deps.interview.mode!=="off"?"requirements_context":"agy_planner";
 
+  if(entry==="requirements_context"&&
+    (process.env.LANGCHAIN_TRACING||[process.env.LANGCHAIN_TRACING_V2,process.env.LANGSMITH_TRACING].some(v=>v?.toLowerCase()==="true")))
+    throw Error("Disable external tracing before handling private clarification answers.");
   const stale = async (state: WorkflowState) =>
     deps.rules &&
     (await readRules(deps.rules, state))?.version !== state.rules?.version;

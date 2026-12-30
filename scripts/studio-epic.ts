@@ -57,7 +57,7 @@ export async function exerciseEpic(page: Page, dir: string) {
           onPlan: (input) => ({
             steps: ["Implement"],
             acceptanceCriteria: ["correct"],
-            allowedFiles: [input.task.match(/task[A-D]\.ts/)![0]],
+            allowedFiles: [input.task.match(/task[A-D]\.ts/)?.[0]??"taskA.ts"],
           }),
         }),
         codex: new MockCodexAdapter({
@@ -141,13 +141,29 @@ export async function exerciseEpic(page: Page, dir: string) {
     invalid.epic.tasks[0]!.depends = ["D"];
     assert.equal((await post("runs", invalid)).status, 400);
     assert.equal((await runs()).length, 0);
+    const {threadId}=await (await post("epics/plan",{repoPath:f.root,task:body.task,clarificationMode:"always"})).json();
+    const parent=async()=> (await fetch(url+"runs/"+threadId)).json();
+    for(let i=0;i<200&&!(await parent()).pendingInterrupt;i++)await page.waitForTimeout(50);
+    const q=(await parent()).pendingInterrupt;
+    assert.equal(q.type,"clarification");
+    const originalPort=server.port;
+    await server.close();
+    server=await start(originalPort);
+    assert.equal((await parent()).pendingInterrupt.questionId,q.questionId);
+    assert.equal((await post("runs/"+threadId+"/resume",{action:"answer",questionId:q.questionId,
+      revision:q.revision,text:"correct"})).status,202);
+    for(let i=0;i<200&&!(await parent()).proposal;i++)await page.waitForTimeout(50);
+    const proposal=(await parent()).proposal;
+    assert.equal(started.length,0);
+    Object.assign(body.epic,{id:proposal.id,parent:proposal.parent});
     assert.deepEqual(
       (await Promise.all([post("runs", body), post("runs", body)]))
         .map((res) => res.status)
         .sort(),
       [200, 201],
     );
-    assert.equal((await runs()).length, 4);
+    assert.equal((await runs()).length, 5);
+    assert.equal((await get("D")).epic.parent.threadId,threadId);
     await approve("A");
     const b = await wait("B", "failed");
     assert(b.queuePaused);

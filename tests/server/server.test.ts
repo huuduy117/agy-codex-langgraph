@@ -680,3 +680,25 @@ it("5A/E/G recovers an Epic interview, seals the parent and charges the group on
   input.epic.parent.revision++;
   expect((await post(baseUrl,"runs",input)).status).toBe(409);
 },30000);
+
+it("5C upgrades a copy of a pre-interview run without spending clarification calls",async()=>{
+  const {RunStore}=await import("../../src/persistence/runStore.js");
+  const {copyFile}=await import("node:fs/promises");
+  const dir=await tempWorkspace(),source=path.join(dir,"old.db"),databasePath=path.join(dir,"copy.db");
+  const original=await startTestServer({databasePath:source});
+  const {threadId}=await (await post(original.baseUrl,"runs",{task:"old",dryRunScenario:"approve"})).json();
+  await waitForRunStatus(original.baseUrl,threadId,["paused"]);
+  await servers.pop()!.close();
+  const store=new RunStore(source);
+  const run=store.get(threadId)!;
+  delete run.interview;delete run.graphVersion;delete run.draftEpic;
+  store.save(run);
+  store.saver.db.exec("DROP TABLE model_results");
+  store.saver.db.close();
+  await copyFile(source,databasePath);
+  const {baseUrl}=await startTestServer({databasePath,envConfig:{...loadEnvConfig({}),clarificationMode:"always"}});
+  expect((await post(baseUrl,"runs/"+threadId+"/resume",{action:"approve"})).status).toBe(202);
+  const done=await waitForRunStatus(baseUrl,threadId,["done"]) as any;
+  expect(done.state.clarification??null).toBeNull();
+  expect(done.metrics.events.map((e:{node:string})=>e.node)).not.toContain("clarification");
+});

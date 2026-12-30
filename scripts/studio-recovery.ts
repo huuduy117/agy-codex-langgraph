@@ -42,11 +42,14 @@ async function runFixture(dir: string, port: number, crashAt: string) {
     adapterFactory: () => ({
       agy: new MockAgyAdapter({
         scenario: "approve",
-        onPlan: () => ({
+        onPlan: () => {
+          if(crashAt==="agy_planner")process.exit(42);
+          return {
           steps: ["Update invoice"],
           allowedFiles: ["invoice.ts", "client.ts"],
           acceptanceCriteria: ["Ready"],
-        }),
+          };
+        },
       }),
       codex: {
         name: "fixture",
@@ -87,7 +90,7 @@ if (process.argv[2] === "--recovery-fixture") {
 }
 
 export async function exerciseRecovery(page: Page, tmp: string) {
-  for (const node of ["codex_worker", "verify_node"]) {
+  for (const node of ["agy_planner","codex_worker", "verify_node"]) {
     const dir = path.join(tmp, node);
     const repo = path.join(dir, "repo");
     await mkdir(repo, { recursive: true });
@@ -143,6 +146,31 @@ export async function exerciseRecovery(page: Page, tmp: string) {
         assert(response.ok);
         return await response.json();
       };
+      if(node==="agy_planner"){
+        const exit=once(child,"exit");
+        const first=await launch();
+        assert.equal((await exit)[0],42);
+        child=start(port,"");
+        await ready();
+        const endpoint=url+"/api/runs/"+first.threadId;
+        const report=async()=> (await (await fetch(endpoint+"/report")).json()).usage;
+        const before=await report();
+        assert.equal(before.calls,1);
+        assert.equal(before.incomplete,1);
+        assert.equal(before.costUsd,null);
+        const preview=await (await fetch(endpoint+"/recovery")).json();
+        assert(preview.uncertainAttempt);
+        assert.equal((await fetch(endpoint+"/recovery",{method:"POST",headers:{"content-type":"application/json"},
+          body:JSON.stringify({token:preview.token})})).status,409);
+        await page.goto(url);
+        await button("View changes").click();
+        await page.getByText(/Resuming confirms a retry/).waitFor();
+        assert.equal((await report()).calls,1);
+        await button("Resume from checkpoint").click();
+        await button("View plan").waitFor();
+        assert.equal((await report()).calls,2);
+        continue;
+      }
       const first = await launch();
       await page.goto(url);
       await button("View plan").click();
