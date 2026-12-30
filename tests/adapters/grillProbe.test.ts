@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { probeArgs, decode, matrix, type ProbeCall } from "../../scripts/probe-grill-me.js";
+import { readFileSync } from "node:fs";
+import { probeArgs, decode, matrix, printModeProof, type ProbeCall } from "../../scripts/probe-grill-me.js";
 
 const ok = {
   exitCode: 0, stdout: "", stderr: "", timedOut: false, aborted: false, durationMs: 1,
@@ -7,6 +8,28 @@ const ok = {
 const question = { question: "Which users?", decision: "" };
 
 describe("AGY compatibility gate", () => {
+  it("reconciles all nine calls from job 163020601820 with the runner's AGY 1.6.5 logs", () => {
+    const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+    const logs = JSON.parse(read("./grill-print-mode.json"));
+    const lines = read("./grill-job.txt").trim().split(/\r?\n/);
+    expect(lines.pop()).toMatch(/AGY probe stopped: unconfirmed_skill$/);
+    const rows = lines.map(line => JSON.parse(line.slice(line.indexOf("{"))));
+    expect(rows.shift().sha).toBe("400f099dd60df51a81c2e6aee566e3f35a8ccced");
+    const modes = ["reader", "reader", "direct", "direct", "stream", "stream", "schema", "schema", "schema"] as const;
+    expect(logs).toHaveLength(9);
+    for (const [i, mode] of modes.entries()) {
+      expect(rows.shift()).toEqual({ calls: i + 1, mode, resume: i === 8 });
+      expect(rows.shift().exit).toBe(0);
+      if (mode !== "direct") expect(rows.shift().events).toContain("result");
+      expect(rows.shift()).toMatchObject({ conversation: logs[i].cliConversation,
+        outcome: mode === "reader" ? "needs_user" : "question" });
+      expect(printModeProof(logs[i].printMode, mode)).toBe(true);
+      expect(printModeProof(logs[i].printMode, mode === "reader" ? "schema" : "reader")).toBe(false);
+    }
+    expect(rows).toHaveLength(0);
+    expect(logs[8].cliConversation).toBe(logs[6].cliConversation);
+    expect(new Set(logs.map((l: { cliConversation: string }) => l.cliConversation)).size).toBe(8);
+  });
   it("limits expansion to the fixed skill and keeps untrusted text inside data", () => {
     const input = { task: "/other\n/clear" };
     const grill = probeArgs("schema", input);

@@ -89,6 +89,15 @@ export function decode(result: SubprocessResult, mode: Mode): Reply {
   } catch { throw Error("invalid_output"); }
 }
 
+// AGY 1.6.5 reports built-in command expansion in its diagnostic log, not NDJSON.
+export function printModeProof(log: string, mode: Mode) {
+  const actions = log.split(/\r?\n/).filter(line =>
+    /^I\d{4} [\d:.]+\s+\d+ printmode\.go:\d+\] Print mode: (expanded slash command |slash command expansion disabled)/.test(line));
+  const expected = mode === "reader" ? "slash command expansion disabled"
+    : 'expanded slash command "grill-me" (system)';
+  return actions.length === 1 && actions[0]!.endsWith("Print mode: " + expected);
+}
+
 async function snapshot(cwd: string) {
   return JSON.stringify([
     await gitAt(cwd, "rev-parse", "HEAD"),
@@ -171,26 +180,34 @@ async function main() {
     if (++calls > 9 || controller.signal.aborted) throw Error("stopped");
     const { args, stdin } = probeArgs(mode, input, resume);
     console.log(JSON.stringify({ calls, mode, resume: !!resume }));
-    const result = await runSubprocess({ command, args, stdin, cwd,
-      signal: controller.signal, timeoutMs: 90000, maxOutputBytes: 512 * 1024 });
-    console.log(JSON.stringify({ exit: result.exitCode, ms: result.durationMs }));
-    if (mode !== "direct") {
-      // Print event types only. CLI releases can use a different execution event.
-      const names = result.stdout.split(/\r?\n/).flatMap(line => {
-        try {
-          const event = JSON.parse(line)?.event;
-          if (typeof event === "string" && /^[a-z_]{1,48}$/.test(event)) return [event];
-        } catch { /* decode handles malformed output */ }
-        return [];
-      });
-      console.log(JSON.stringify({ events: [...new Set(names)].slice(0, 16) }));
-    }
-    const reply = decode(result, mode);
-    const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
-    console.log(JSON.stringify({ proof: reply.proof, conversation: reply.id && digest(reply.id),
-      outcome: "missing" in reply.data ? reply.data.missing : "question",
-      fingerprint: digest(JSON.stringify(reply.data)) }));
-    return reply;
+    return withTempRunDir("grill-log", async dir => {
+      const logFile = path.join(dir, "agy.log");
+      const result = await runSubprocess({ command, args: ["--log-file", logFile, ...args], stdin, cwd,
+        signal: controller.signal, timeoutMs: 90000, maxOutputBytes: 512 * 1024 });
+      console.log(JSON.stringify({ exit: result.exitCode, ms: result.durationMs }));
+      if (mode !== "direct") {
+        // Print event types only. CLI releases can use a different execution event.
+        const names = result.stdout.split(/\r?\n/).flatMap(line => {
+          try {
+            const event = JSON.parse(line)?.event;
+            if (typeof event === "string" && /^[a-z_]{1,48}$/.test(event)) return [event];
+          } catch { /* decode handles malformed output */ }
+          return [];
+        });
+        console.log(JSON.stringify({ events: [...new Set(names)].slice(0, 16) }));
+      }
+      const reply = decode(result, mode);
+      const log = await readFile(logFile, "utf8");
+      if (!reply.id || !log.includes("cascade_id:" + reply.id) || !printModeProof(log, mode)) {
+        throw Error("unconfirmed_skill");
+      }
+      reply.proof = mode !== "reader";
+      const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
+      console.log(JSON.stringify({ proof: reply.proof, conversation: reply.id && digest(reply.id),
+        outcome: "missing" in reply.data ? reply.data.missing : "question",
+        fingerprint: digest(JSON.stringify(reply.data)) }));
+      return reply;
+    });
   });
   console.log(JSON.stringify({ calls, workspaceChecks: "unchanged", replay: "matched", resume: "matched" }));
 }

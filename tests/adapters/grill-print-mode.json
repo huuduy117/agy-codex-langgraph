@@ -1,0 +1,38 @@
+[
+  {
+    "cliConversation": "3a3117b0a94a2351",
+    "printMode": "I1230 11:12:35.643562       1 printmode.go:1217] Print mode: slash command expansion disabled"
+  },
+  {
+    "cliConversation": "ea0668ec62de9185",
+    "printMode": "I1230 11:13:32.346692       1 printmode.go:1217] Print mode: slash command expansion disabled"
+  },
+  {
+    "cliConversation": "91850353803e3492",
+    "printMode": "I1230 11:14:01.126586       1 printmode.go:1240] Print mode: expanded slash command \"grill-me\" (system)"
+  },
+  {
+    "cliConversation": "7ee92832fa34b461",
+    "printMode": "I1230 11:14:35.615755       1 printmode.go:1240] Print mode: expanded slash command \"grill-me\" (system)"
+  },
+  {
+    "cliConversation": "356b5379d371e27c",
+    "printMode": "I1230 11:15:10.768920       1 printmode.go:1240] Print mode: expanded slash command \"grill-me\" (system)"
+  },
+  {
+    "cliConversation": "8f74107040b0159e",
+    "printMode": "I1230 11:15:46.533860       1 printmode.go:1240] Print mode: expanded slash command \"grill-me\" (system)"
+  },
+  {
+    "cliConversation": "9f03ba84ad34ec87",
+    "printMode": "I1230 11:16:21.270889       1 printmode.go:1240] Print mode: expanded slash command \"grill-me\" (system)"
+  },
+  {
+    "cliConversation": "9bd75e776e1182bf",
+    "printMode": "I1230 11:17:01.422886       1 printmode.go:1240] Print mode: expanded slash command \"grill-me\" (system)"
+  },
+  {
+    "cliConversation": "9f03ba84ad34ec87",
+    "printMode": "I1230 11:17:38.864088       1 printmode.go:1240] Print mode: expanded slash command \"grill-me\" (system)"
+  }
+]

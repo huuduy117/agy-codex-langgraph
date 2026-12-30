@@ -1,0 +1,36 @@
+2026-12-30T04:12:27.4227623Z {"sha":"400f099dd60df51a81c2e6aee566e3f35a8ccced","cli":"1.6.5","skill":"built-in /grill-me","model":"default","effort":"default"}
+2026-12-30T04:12:30.3835281Z {"calls":1,"mode":"reader","resume":false}
+2026-12-30T04:13:26.2824563Z {"exit":0,"ms":55898}
+2026-12-30T04:13:26.2843146Z {"events":["init","step_update","result"]}
+2026-12-30T04:13:26.2937088Z {"proof":false,"conversation":"3a3117b0a94a2351","outcome":"needs_user","fingerprint":"77389a1c6dc8a0bb"}
+2026-12-30T04:13:27.2499321Z {"calls":2,"mode":"reader","resume":false}
+2026-12-30T04:13:51.9826136Z {"exit":0,"ms":24733}
+2026-12-30T04:13:51.9829611Z {"events":["init","step_update","result"]}
+2026-12-30T04:13:51.9833431Z {"proof":false,"conversation":"ea0668ec62de9185","outcome":"needs_user","fingerprint":"0ddd9722424200cd"}
+2026-12-30T04:13:53.0719507Z {"calls":3,"mode":"direct","resume":false}
+2026-12-30T04:14:27.1921985Z {"exit":0,"ms":34119}
+2026-12-30T04:14:27.1951829Z {"proof":false,"conversation":"91850353803e3492","outcome":"question","fingerprint":"752e028cc47443b5"}
+2026-12-30T04:14:28.3655474Z {"calls":4,"mode":"direct","resume":false}
+2026-12-30T04:15:01.2617815Z {"exit":0,"ms":32896}
+2026-12-30T04:15:01.2621811Z {"proof":false,"conversation":"7ee92832fa34b461","outcome":"question","fingerprint":"251f88d3f0d70ccb"}
+2026-12-30T04:15:02.4109698Z {"calls":5,"mode":"stream","resume":false}
+2026-12-30T04:15:39.2787689Z {"exit":0,"ms":36867}
+2026-12-30T04:15:39.2791948Z {"events":["init","step_update","result"]}
+2026-12-30T04:15:39.2797173Z {"proof":false,"conversation":"356b5379d371e27c","outcome":"question","fingerprint":"5d3275e12e2ee4ae"}
+2026-12-30T04:15:40.3104511Z {"calls":6,"mode":"stream","resume":false}
+2026-12-30T04:16:12.6757370Z {"exit":0,"ms":32365}
+2026-12-30T04:16:12.6763735Z {"events":["init","step_update","result"]}
+2026-12-30T04:16:12.6770622Z {"proof":false,"conversation":"8f74107040b0159e","outcome":"question","fingerprint":"5779eb250dfe2f1b"}
+2026-12-30T04:16:13.8539658Z {"calls":7,"mode":"schema","resume":false}
+2026-12-30T04:16:52.1922700Z {"exit":0,"ms":38338}
+2026-12-30T04:16:52.1928359Z {"events":["init","step_update","result"]}
+2026-12-30T04:16:52.1935511Z {"proof":false,"conversation":"9f03ba84ad34ec87","outcome":"question","fingerprint":"b613444675fd6832"}
+2026-12-30T04:16:53.4118954Z {"calls":8,"mode":"schema","resume":false}
+2026-12-30T04:17:31.4954385Z {"exit":0,"ms":38083}
+2026-12-30T04:17:31.4956005Z {"events":["init","step_update","result"]}
+2026-12-30T04:17:31.4958396Z {"proof":false,"conversation":"9bd75e776e1182bf","outcome":"question","fingerprint":"a35e7529636f29e8"}
+2026-12-30T04:17:32.6392938Z {"calls":9,"mode":"schema","resume":true}
+2026-12-30T04:17:52.1661047Z {"exit":0,"ms":19527}
+2026-12-30T04:17:52.1663205Z {"events":["init","step_update","result"]}
+2026-12-30T04:17:52.1665617Z {"proof":false,"conversation":"9f03ba84ad34ec87","outcome":"question","fingerprint":"dd26498ef2eb294a"}
+2026-12-30T04:17:53.4633197Z AGY probe stopped: unconfirmed_skill
