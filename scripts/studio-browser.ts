@@ -6,6 +6,7 @@ import path from "node:path";
 import { createAdapters } from "../src/adapters/factory.js";
 import { MockAgyAdapter } from "../src/adapters/mockAdapters.js";
 import {exerciseBudget} from "./studio-budget.js";
+import {exerciseClarification} from "./studio-clarification.js";
 import {startLoad} from "./studio-load.js";
 import {exerciseRules} from "./studio-rules.js";
 import {exerciseEpic} from "./studio-epic.js";
@@ -202,6 +203,7 @@ try {
   await exerciseEpic(page,dir);
   await exerciseRules(page,dir);
   await exerciseBudget(page,dir);
+  await exerciseClarification(browser);
   assert.deepEqual(errors, []);
   console.log("Studio browser checks passed");
 } catch (e) { await page.screenshot({path:"dist/error.png"}); throw e; } finally {

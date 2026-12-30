@@ -124,7 +124,7 @@ export function AgentNode({ data, selected }: NodeProps) {
       <div style={{ minWidth: 0 }}>
         <div className="lunation-agent-title">{d.label}</div>
         {d.sublabel ? (
-          <div className="lunation-agent-sub">{d.sublabel}</div>
+          <div className="lunation-agent-sub" aria-live="polite">{d.sublabel}</div>
         ) : null}
       </div>
       <Handle type="source" position={d.icon === "reviewer" ? Position.Left : Position.Right} id={port.output} />

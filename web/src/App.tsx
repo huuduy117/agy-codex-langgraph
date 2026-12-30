@@ -15,7 +15,7 @@ import {
   fetchHealth,
   fetchModelCatalog,
   fetchRuns,deleteHistory,
-  fetchRun,
+  fetchRun,ApiRequestError,
   resumeQueue,
   subscribeQueues,
   resumeRun,
@@ -395,10 +395,17 @@ export function App() {
   const handleResumeRun = useCallback(
     async (payload: Record<string, unknown>) => {
       if (!activeRun) return;
-      await resumeRun(activeRun.threadId, payload);
+      try{await resumeRun(activeRun.threadId, payload);}
+      catch(error){
+        if(error instanceof ApiRequestError && error.status===409){
+          upsertRun(await fetchRun(activeRun.threadId));
+          setNotice("This decision changed. Check the latest run before submitting again.");
+        }
+        throw error;
+      }
       setDetails(false);
     },
-    [activeRun]
+    [activeRun,upsertRun]
   );
 
   const handleStopRun = useCallback(async () => {
@@ -576,7 +583,9 @@ export function App() {
             <WorkflowCanvas
               run={activeRun}
               selectedNodeId={selectedNodeId}
-              focusNode={details ? (studioTab === "inspect" ? selectedNodeId : activeRun?.activeNode) ?? "agy_planner" : null}
+              focusNode={details ? (studioTab === "inspect" ? selectedNodeId :
+                activeRun?.pendingInterrupt?.type==="clarification"?"agy_planner":
+                activeRun?.pendingInterrupt?.type==="ci"?"verify_node":activeRun?.activeNode) ?? "agy_planner" : null}
               dryRun={mode.dryRun}
               agentConfigs={agentConfigs}
               modelCatalog={modelCatalog}

@@ -54,3 +54,13 @@ jobs:
         run: |
           npm run ui:build
           npm run test:studio
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.check == 'studio'
+        with:
+          name: studio-clarification
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            dist/question.png
+            dist/specification.png
+            dist/handoff.png

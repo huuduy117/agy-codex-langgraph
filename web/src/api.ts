@@ -163,6 +163,13 @@ export function subscribeRunEvents(
     }
   };
 
+  let reconnecting=false;
+  source.addEventListener("error",()=>{reconnecting=true;});
+  source.addEventListener("open",()=>{
+    if(!reconnecting)return;
+    reconnecting=false;
+    void fetchRun(threadId).then(onSnapshot).catch(()=>{ /* subsequent SSE frames refresh state */ });
+  });
   source.addEventListener("snapshot", handleSnapshot as EventListener);
   source.addEventListener("step", handleStep as EventListener);
   source.addEventListener("interrupt", handleSnapshot as EventListener);

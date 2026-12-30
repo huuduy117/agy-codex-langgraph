@@ -2039,6 +2039,18 @@ button:disabled { cursor: not-allowed; opacity: .52; }
 .btn, .task-row, .rail-btn { transition: background-color 140ms ease; }
 .task-rail .btn:focus-visible, .task-row:focus-visible { outline-offset: -2px; }
 .studio-panel > .hitl-card:focus-within { border-color: var(--accent); }
+.studio-panel > .interview-card { display:flex; flex-direction:column; min-height:0; font-size:13px; }
+.interview-card header, .interview-card footer {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;}
+.interview-card .decision-body {grid-template-columns:minmax(0,1fr);padding:2px 5px 2px 2px;}
+.interview-card .decision-body p,.spec-review p {margin:0;overflow-wrap:anywhere;}
+.interview-card .code-block {white-space:pre-wrap;overflow-wrap:anywhere;}
+.interview-muted,.interview-card small {color:var(--text-secondary);}
+.answer-choice {display:flex;justify-content:space-between;text-align:left;align-items:center;gap:8px;color:inherit;background:transparent;padding:9px 11px;border:1px solid #56536c;border-radius:7px;cursor:pointer;overflow-wrap:anywhere;}
+.answer-choice[aria-pressed=true] {border-color:var(--accent);background:#363046;}
+.interview-decision,.spec-review details {border-top:1px solid #48465a;padding-top:7px;}
+.spec-review {overflow-wrap:anywhere;display:grid;gap:8px;}
+.spec-review summary {cursor:pointer;}
+.expanded .studio-panel > .interview-card {max-height:76%;}
 .status-chip { text-transform: capitalize; }
 .studio-header-right { min-width: 0; }
 

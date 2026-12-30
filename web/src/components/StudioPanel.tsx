@@ -19,6 +19,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useId, useState } from "react";
+import {CiCard,InterviewCard,Specification,type Draft} from "./InterviewCard";
 import { removeTaskTree, ApiRequestError, inspectRecovery, confirmRecovery, type RecoveryPreview } from "../api";
 import type {
   AgentConfigsDraft,
@@ -638,6 +639,9 @@ export function StudioPanel({
   onCollapse,
 }: StudioPanelProps) {
   const [guidance, setGuidance] = useState<Record<string, typeof defaultGuidance>>({});
+  const [answers,setAnswers]=useState<Record<string,Draft>>({});
+  const question=run?.pendingInterrupt?.type==="clarification"?run.pendingInterrupt:null;
+  const key=run?.threadId+":"+question?.revision+":"+question?.questionId;
   const guidanceKey = run?.threadId + ":" + run?.state.iteration;
   const [traceOpen, setTraceOpen] = useState(true);
   const [launching, setLaunching] = useState(false);
@@ -753,6 +757,9 @@ export function StudioPanel({
         </div>
       </div>
 
+      {question&&<InterviewCard key={key} value={question} draft={answers[key]??{text:""}}
+        update={next=>setAnswers(prev=>({...prev,[key]:next}))} submit={onResumeRun} details={details} toggle={onToggleDetails}/>}
+      {run?.pendingInterrupt?.type==="ci"&&<CiCard key={run.pendingInterrupt.version} value={run.pendingInterrupt} submit={onResumeRun}/>}
       {run?.runStatus === "interrupted" && <RecoveryCard key={"recovery-" + run.threadId} run={run}
         details={details} onToggleDetails={onToggleDetails} onStopRun={onStopRun}/>}
       {run?.pendingInterrupt?.type==="budget"&&<div className="hitl-card">
@@ -789,6 +796,9 @@ export function StudioPanel({
             {run ? (
               <>
                 {run.runStatus === "queued" && <div className="inspect-section">Queued · Waiting for this workspace</div>}
+                <Specification run={run}/>
+                {Object.entries(answers).filter(([id,draft])=>id.startsWith(run.threadId+":")&&id!==key&&draft.text)
+                  .map(([id,draft])=><details key={id}><summary>Previous unsent draft</summary><p>{draft.text}</p></details>)}
                 {run.state.rules&&<details className="inspect-section" data-testid="rule-sources">
                   <summary>Project rules · {run.state.rules.sources.length} · {run.state.rules.version.slice(0,8)}</summary>
                   {run.state.rules.branch}
@@ -992,6 +1002,10 @@ export function StudioPanel({
 
       {createPortal(!run ? <div className="composer-dock">
         <div className="composer-options">
+          <select className="mini-pill-select" aria-label="Clarification mode" value={draftConfig.clarificationMode??"off"}
+            onChange={e=>onChangeDraft({clarificationMode:e.target.value as "off"|"auto"|"always"})}>
+            <option value="off">Clarify · Off</option><option value="auto">Clarify · Auto</option><option value="always">Clarify · Always</option>
+          </select>
           <select
             aria-label="Execution mode"
             className="mini-pill-select"
@@ -1129,7 +1143,7 @@ export function StudioPanel({
           <span className="tabular">{run.state.iteration ?? 0}/{run.state.maxIterations ?? run.maxIterations}</span>
           {run.runStatus === "queued" ? <button className="btn" onClick={onStopRun}>Cancel queued task</button>
             : run.runStatus === "running" ? <button className="btn danger" onClick={onStopRun}>Stop run</button>
-            : run.runStatus === "paused" ? <button className="btn" onClick={() => { if (!details) onToggleDetails(); }}>{run.pendingInterrupt?.type==="final"?"Review candidate":"Review plan"}</button>
+            : run.runStatus === "paused" ? <button className="btn" onClick={() => { if (!details) onToggleDetails(); }}>{question?"Answer question":run.pendingInterrupt?.type==="ci"?"Review CI":run.pendingInterrupt?.type==="final"?"Review candidate":"Review plan"}</button>
             : <button className="btn" onClick={onNewTask}>Next task</button>}
         </div>
       ), composer)}

@@ -1,5 +1,6 @@
 import {useEffect,useState} from "react";
 import {fetchUsage,reportPath,type Usage} from "../api";
+import {Specification} from "./InterviewCard";
 import { CheckCircle2, FileWarning, ShieldCheck, XCircle } from "lucide-react";
 import type { Evidence, RunSnapshot } from "../types";
 import { formatTimeoutShort } from "./AgentConfigControls";
@@ -296,6 +297,7 @@ export function ChecksView({ run }: ChecksViewProps) {
         </div>
       </div>
 
+      {run&&<Specification run={run}/>}
       {run&&<RunUsage key={run.threadId} run={run}/>}
       {coverage && <div className="stage-card" data-testid="review-coverage">
         <div className="stage-card-header"><strong>Review coverage</strong>

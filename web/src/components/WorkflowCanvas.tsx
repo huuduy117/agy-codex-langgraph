@@ -34,6 +34,8 @@ function resolveNodeVisualState(
   run: RunSnapshot | null
 ): VisualNodeState {
   if (!run) return "idle";
+  if((run.pendingInterrupt?.type==="clarification"&&nodeId==="agy_planner") ||
+    (run.pendingInterrupt?.type==="ci"&&nodeId==="verify_node"))return "paused";
 
   if (run.activeNode === nodeId && run.runStatus === "interrupted") return "paused";
   if (run.activeNode === nodeId && ["running", "paused"].includes(run.runStatus)) {
@@ -193,7 +195,7 @@ function CanvasInner({
         position: positions.agy_planner!,
         data: {
           label: "AGY Planner",
-          sublabel: "PlanSchema",
+          sublabel: run?.pendingInterrupt?.type==="clarification"?"Clarification": "PlanSchema",
           icon: "planner",
           color: "var(--accent)",
           visualState: resolveNodeVisualState("agy_planner", run),
@@ -566,7 +568,8 @@ function CanvasInner({
           </span>
           <span className="capsule-label">
             Paused at{" "}
-            {run.pendingInterrupt.type==="budget"?"budget":run.pendingInterrupt.type==="rules"?"project_rules":run.pendingInterrupt.type==="final"?"final_gate":run.pendingInterrupt.type==="quality"?"verify_node":run.pendingInterrupt.type === "plan_approval"
+            {run.pendingInterrupt.type==="clarification"?"clarification":run.pendingInterrupt.type==="ci"?"CI handoff":
+              run.pendingInterrupt.type==="budget"?"budget":run.pendingInterrupt.type==="rules"?"project_rules":run.pendingInterrupt.type==="final"?"final_gate":run.pendingInterrupt.type==="quality"?"verify_node":run.pendingInterrupt.type === "plan_approval"
               ? "human_plan_gate"
               : "human_escalation"}
           </span>

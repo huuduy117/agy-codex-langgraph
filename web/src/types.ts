@@ -168,7 +168,24 @@ export interface WorkspaceSnapshot {
   >;
 }
 
+export type ClarificationMode="off"|"auto"|"always";
+export interface Decision {
+  id:string; question:{text:string;topic:string}; text:string;answeredBy:"subagent"|"user";sourceRefs:string[];
+}
+export interface InterviewInterrupt {
+  type:"clarification";revision:number;questionId:string;rounds:number;limit:number;block?:string;
+  decisions:Decision[];
+  pending:null|{text:string;topic:string;rationale:string;fileRefs:string[];options:{id:string;label:string}[];recommendedId:string|null};
+}
+export interface CiInterrupt {
+  type:"ci";version:string;tree:string;sha:string;base:string;testHash?:string;files:string[];summary:string;checks:string[];
+}
 export interface WorkflowStateSlice {
+  clarification?:{mode:ClarificationMode;revision:number;decisions:Decision[];
+    history:{revision:number;decisions:Decision[]}[];skipReason?:string;
+    specs:{version:number;revision:number;objective:string;acceptanceCriteria:{id:string;text:string;source:string;verification:string}[]}[]}|null;
+  ci?:{status:string;sha:string;url?:string;log?:string}|null;
+  tdd?:{files:string[];hash:string}|null;
   rules?:{branch:string;version:string;block?:string;sources:{path:string;scope:string;blob:string;text:string}[];inactive:string[]}|null;
   integration?:{version:string;target:string;base:string;dir:string;sha:string;diff:string;checks?:VerifyResult;block?:string;review?:Review;integrated?:string}|null;
   coverage?:{files:string[];manual:string[];parts:{id:string;file:string;kind:string;offset:number;text:string;result?:Review & {partId:string}}[]}|null;
@@ -218,7 +235,7 @@ export interface HumanEscalationInterrupt {
   plan: Plan | null;
 }
 
-export type PendingInterrupt = {type:"budget";reason:string;node:string} | {type:"rules";reason:string} | {type:"final";version:string;block?:string} | {type:"quality";version:string;evidence:Evidence} | PlanApprovalInterrupt | HumanEscalationInterrupt;
+export type PendingInterrupt = InterviewInterrupt | CiInterrupt | {type:"budget";reason:string;node:string} | {type:"rules";reason:string} | {type:"final";version:string;block?:string} | {type:"quality";version:string;evidence:Evidence} | PlanApprovalInterrupt | HumanEscalationInterrupt;
 
 export interface VisitedEdge {
   source: string;
@@ -226,6 +243,7 @@ export interface VisitedEdge {
 }
 
 export interface RunSnapshot {
+  interview?:{mode:ClarificationMode;limit:number};
   queueHold?:boolean;
   epic?:{id:string;version:string;title:string;target:string;key:string;depends:string[];files:string[];resources:string[];criteria:string[];replacedBy?:string;replaces?:string;slots:number;overall?:{sha:string;passed:boolean;summary:string}};
   worktree?:{branch:string;dir:string;base:string;target:string;cwd:string;ready:boolean;bytes?:number;removed?:boolean};
@@ -278,6 +296,7 @@ export interface HealthInfo {
 }
 
 export interface CreateRunPayload {
+  clarificationMode?:ClarificationMode;
   allowDirtyBase?:boolean;
   task: string;
   repoPath?: string;
