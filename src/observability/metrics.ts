@@ -8,7 +8,7 @@ export const BudgetSchema=z.object({task:limits.optional(),epic:limits.optional(
 type Budget=z.infer<typeof BudgetSchema>;
 export interface BudgetInterrupt {type:"budget";reason:string;node:string}
 type Usage={model?:string;tokens?:number;costUsd?:number;priceVersion?:string};
-type Node="agy_planner"|"codex_worker"|"agy_reviewer"|"verify_node"|"integration";
+type Node="agy_planner"|"codex_worker"|"agy_reviewer"|"verify_node"|"integration"|"clarification"|"requirements";
 type Attempt=Usage & {id:string;node:Node;iteration:number;attempt:number;start:number;durationMs?:number;ok?:boolean};
 export interface Metrics {
  events:Attempt[];queueMs?:number;waitingSince?:number;waitMs?:number;
@@ -110,6 +110,8 @@ export class Meter{
  adapters(a:AdapterBundle):AdapterBundle{
   const reviewer=a.agyReviewer??a.agy;
   const agy:AdapterBundle["agy"]={name:a.agy.name,plan:(i,s)=>this.measure("agy_planner",0,()=>a.agy.plan(i,s)),
+   clarify:a.agy.clarify?(i,s)=>this.measure("clarification",0,()=>a.agy.clarify!(i,s)):undefined,
+   readRequirement:a.agy.readRequirement?(i,s)=>this.measure("requirements",0,()=>a.agy.readRequirement!(i,s)):undefined,
    review:(i,s)=>this.measure("agy_reviewer",i.iteration,()=>reviewer.review(i,s))};
   return {agy,agyReviewer:agy,codex:{name:a.codex.name,execute:(i,s)=>this.measure("codex_worker",i.iteration,()=>a.codex.execute(i,s))},
    verifier:{captureBaseline:p=>a.verifier.captureBaseline(p),verify:(i,s)=>this.measure("verify_node",i.iteration,()=>a.verifier.verify(i,s))}};

@@ -243,6 +243,8 @@ function wrapAdaptersForStreaming(
   return {
     agy: {
       name: adapters.agy.name,
+      clarify: adapters.agy.clarify?.bind(adapters.agy),
+      readRequirement: adapters.agy.readRequirement?.bind(adapters.agy),
       async plan(input, signal) {
         onNodeStart("agy_planner");
         await delayWithSignal(stepDelayMs, signal);

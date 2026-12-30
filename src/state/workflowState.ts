@@ -17,6 +17,8 @@ export function createWorkflowState(maxHistoryEntries = 20) {
   const limit = Math.max(1, Math.floor(maxHistoryEntries));
 
   return Annotation.Root({
+    clarification: Annotation<import("./clarification.js").Interview | null>({reducer:replaceValue,default:()=>null}),
+    ci: Annotation<{status:"awaiting_ci"|"failed"|"passed";sha:string;url?:string}|null>({reducer:replaceValue,default:()=>null}),
     task: Annotation<string>({
       reducer: replaceValue,
       default: () => "",

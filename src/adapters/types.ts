@@ -55,6 +55,10 @@ export interface VerifyOutcome {
 }
 
 export interface AgyAdapter {
+  clarify?(input: import("../state/clarification.js").ClarifyRequest, signal?: AbortSignal):
+    Promise<import("zod").infer<typeof import("../state/clarification.js").Reply>>;
+  readRequirement?(input: import("../state/clarification.js").ClarifyRequest, signal?: AbortSignal):
+    Promise<import("zod").infer<typeof import("../state/clarification.js").ReaderReply>>;
   readonly name: string;
   plan(input: PlanRequest, signal?: AbortSignal): Promise<Plan>;
   review(input: ReviewRequest, signal?: AbortSignal): Promise<Review>;

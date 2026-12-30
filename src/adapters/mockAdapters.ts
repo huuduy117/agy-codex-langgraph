@@ -1,3 +1,4 @@
+import {Reply,ReaderReply,type ClarifyRequest} from "../state/clarification.js";
 import {
   CodexExecutionSchema,
   PlanSchema,
@@ -21,12 +22,28 @@ import type {
 export type DryRunScenario = "approve" | "revise" | "escalate";
 
 export interface MockAgyAdapterOptions {
+  onClarify?: (input:ClarifyRequest)=>unknown;
+  onReadRequirement?: (input:ClarifyRequest)=>unknown;
   scenario?: DryRunScenario;
   onPlan?: (input: PlanRequest) => Promise<Plan> | Plan;
   onReview?: (input: ReviewRequest) => Promise<Review> | Review;
 }
 
 export class MockAgyAdapter implements AgyAdapter {
+  async readRequirement(input:ClarifyRequest) {
+    return ReaderReply.parse(this.options.onReadRequirement
+      ? await this.options.onReadRequirement(input):{status:"needs_user"});
+  }
+  async clarify(input:ClarifyRequest) {
+    if(this.options.onClarify)return Reply.parse(await this.options.onClarify(input));
+    if(!input.interview.decisions.length)return Reply.parse({kind:"ask",question:{
+      topic:"Outcome",text:"What observable result should be verified?",required:true,options:[],
+      recommendedId:null,rationale:"Define the acceptance criterion.",fileRefs:[]}});
+    return Reply.parse({kind:"ready",spec:{objective:input.task,inScope:[input.task],outOfScope:[],
+      constraints:[],assumptions:[],dependencies:[],edgeCases:[],openQuestions:[],conflicts:[],
+      acceptanceCriteria:input.interview.decisions.map((d,i)=>({id:"AC"+(i+1),source:d.id,
+        text:d.text,verification:"Verify this behavior in CI"}))}});
+  }
   readonly name = "MockAgyAdapter";
   readonly planCalls: PlanRequest[] = [];
   readonly reviewCalls: ReviewRequest[] = [];
