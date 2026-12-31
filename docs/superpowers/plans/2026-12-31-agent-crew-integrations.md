@@ -2,38 +2,38 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Tích hợp có chọn lọc các cơ chế tốt từ `hongbietcode/agent-crew` và `nightshift` vào Flow Studio (`agy-codex-langgraph`) để nâng cao chất lượng review, tối ưu chi phí theo độ phức tạp task, hỗ trợ hàng đợi non-blocking, tích lũy bài học xuyên task, nhập nhanh Markdown checklist và mở rộng đa runtime mà vẫn giữ nguyên kiến trúc orchestrator tất định và các lớp bảo vệ an toàn của Flow Studio.
+**Goal:** Selectively integrate strong mechanisms from `hongbietcode/agent-crew` and `nightshift` into Flow Studio (`agy-codex-langgraph`) to improve review quality, optimize cost per task complexity, support non-blocking queues, accumulate cross-task lessons, quickly import Markdown checklists, and expand to multiple runtimes while preserving Flow Studio's deterministic orchestrator architecture and safety guards.
 
-**Architecture:** Triển khai theo **3 Phase độc lập** (mỗi Phase là một PR riêng, có test riêng, không phá vỡ tính năng hiện có): Phase 1 siết chặt prompt Reviewer/Worker, bổ sung Model Routing theo tier chi phí và luật fan-out cho Epic Planner; Phase 2 thêm chế độ Parked Queue trên worktree cô lập, bậc thang 5 tầng khắc phục + bộ nhớ `epicNotes` (untrusted) xuyên task, và parser nhập Markdown checklist; Phase 3 mở rộng đa runtime với `ClaudeCliAdapter` đi qua cùng interface adapter, `schemaEnforcer` và `WorkspaceGuard`.
+**Architecture:** Implement across **3 independent Phases** (each Phase is a separate PR with its own tests and no breaking changes to existing features): Phase 1 tightens Reviewer/Worker prompts, adds cost-tier Model Routing, and adds fan-out rules for the Epic Planner; Phase 2 adds Parked Queue mode on isolated worktrees, a 5-level remediation ladder + untrusted cross-task `epicNotes` memory, and a Markdown checklist import parser; Phase 3 expands multi-runtime support with `ClaudeCliAdapter` going through the same adapter interface, `schemaEnforcer`, and `WorkspaceGuard`.
 
-**Tech Stack:** TypeScript (ESM, đuôi `.js` cho relative imports trong `src/`), Node.js >= 22, LangGraph.js (`@langchain/langgraph`), Zod v4, SQLite (`@langchain/langgraph-checkpoint-sqlite`), React + `@xyflow/react` (`web/`), Vitest.
+**Tech Stack:** TypeScript (ESM, `.js` suffix for relative imports in `src/`), Node.js >= 22, LangGraph.js (`@langchain/langgraph`), Zod v4, SQLite (`@langchain/langgraph-checkpoint-sqlite`), React + `@xyflow/react` (`web/`), Vitest.
 
-**Source reference:** Phân tích so sánh với `hongbietcode/agent-crew` (`skills/agent-crew/SKILL.md`, `plugins/nightshift/README.md`, `plugins/nightshift/agents/reviewer.md`, `plugins/nightshift/rules/shift.md`).
+**Source reference:** Comparative analysis with `hongbietcode/agent-crew` (`skills/agent-crew/SKILL.md`, `plugins/nightshift/README.md`, `plugins/nightshift/agents/reviewer.md`, `plugins/nightshift/rules/shift.md`).
 
 ## Global Constraints
 
-- **Kiến trúc & Invariants (`AGENTS.md`):** Giữ Dry-run chạy trên mock adapters; giữ Clarification mặc định `off`; bảo toàn `WorkspaceGuard`, `allowedFiles` chính xác (cấm glob `*`/`?`, đường dẫn tuyệt đối, `..`), và tách biệt plan approval với local integration (`STUDIO_FINAL_REVIEW`).
-- **Tương thích ngược (Backward Compatibility):** Mọi field mới trên `RunSnapshot`, `EpicSchema`, `PlanSchema`, `CodexExecutionSchema` hay `ReviewSchema` đều phải optional và có read path an toàn cho checkpoint/SQLite snapshot cũ trong `src/persistence/runStore.ts`.
-- **Untrusted Context:** Mọi ghi chú học được (`epicNotes`) hoặc nội dung nhập từ Markdown checklist đều bị gắn nhãn untrusted data (tương tự `rulesPrompt` trong `src/nodes/projectRules.ts`) — tuyệt đối không tự đăng ký lệnh shell/CI, không cấp quyền, và không nới phạm vi file.
-- **ESM & Windows:** Relative import trong `src/` giữ đuôi `.js`; mọi CLI subprocess đi qua `runSubprocess` (`shell: false`, đóng `stdin` ngay, kill cây tiến trình bằng `taskkill /T /F` trên Windows).
-- **CI-first Verification (`AGENTS.md`):** Ở local chỉ chạy single test file bị ảnh hưởng bằng `npx vitest run <test-file> --silent --reporter=dot`. Lint, format, typecheck, build, browser regression và full suite để CI (`.github/workflows/ci.yml`) thực hiện.
-- **Scope Hygiene:** Không bỏ `StateGraph`/SQLite để chuyển sang terminal scraping; không để worker tự quyết định phạm vi file hay tự commit/push vượt cổng duyệt.
+- **Architecture & Invariants (`AGENTS.md`):** Keep Dry-run on mock adapters; keep Clarification default `off`; preserve `WorkspaceGuard`, exact `allowedFiles` (forbid `*`/`?` globs, absolute paths, `..`), and keep plan approval separate from local integration (`STUDIO_FINAL_REVIEW`).
+- **Backward Compatibility:** Every new field on `RunSnapshot`, `EpicSchema`, `PlanSchema`, `CodexExecutionSchema`, or `ReviewSchema` must be optional and have a safe read path for old checkpoints/SQLite snapshots in `src/persistence/runStore.ts`.
+- **Untrusted Context:** All learned notes (`epicNotes`) or imported Markdown checklist contents must be labeled as untrusted data (similar to `rulesPrompt` in `src/nodes/projectRules.ts`) — never auto-register shell/CI commands, grant permissions, or widen file scope.
+- **ESM & Windows:** Relative imports in `src/` keep the `.js` suffix; all CLI subprocesses go through `runSubprocess` (`shell: false`, close `stdin` immediately, kill process trees with `taskkill /T /F` on Windows).
+- **CI-first Verification (`AGENTS.md`):** Locally, only run the single affected test file using `npx vitest run <test-file> --silent --reporter=dot`. Leave lint, format, typecheck, build, browser regression, and the full suite to CI (`.github/workflows/ci.yml`).
+- **Scope Hygiene:** Do not replace `StateGraph`/SQLite with terminal scraping; do not let workers choose file scope or commit/push past approval gates.
 
 ## Review Focus
 
-1. **Snapshot cũ trong SQLite:** `RunStore.load()` và resume phải hoạt động bình thường khi snapshot cũ chưa có `tier`, `parked`, `parkedReason`, `epicNotes`, `learned`, `remediationLevel` hoặc `runtime` — kiểm tra tại Task 1.2, Task 2.1 và Task 2.2.
-2. **Thứ tự ưu tiên Model Routing:** Override thủ công từ UI/CLI (`agentConfigs`) phải luôn thắng preset của `tier`, và model AGY có hậu tố effort vẫn đi qua `resolveCompatibleAgyEffort()` để không truyền cờ `--effort` xung đột — kiểm tra tại Task 1.2.
-3. **An toàn khi nhảy cóc hàng đợi (Parked Queue):** Chỉ cho phép task sau chạy khi task trước bị `parked` nếu **cả hai bật worktree cô lập (`isolate: true`)** và **không trùng `depends`, `files`, `resources`**; chạy chung repo gốc không bao giờ được nhảy cóc — kiểm tra tại Task 2.1.
-4. **Chống injection từ Checklist & `epicNotes`:** Không parse dòng `check:` từ Markdown checklist thành lệnh thực thi tự động; chỉ giữ như acceptance criterion dạng text để người vận hành duyệt, và bọc `epicNotes` bằng header untrusted với giới hạn số dòng/byte — kiểm tra tại Task 2.2 và Task 2.3.
-5. **Schema retry an toàn cho runtime mới:** Mọi worker adapter mới (`ClaudeCliAdapter`) khi retry JSON schema (`attempt > 0`) hoặc khi chạy vai trò Reviewer đều phải bị ép ở chế độ read-only (`--disallowedTools` cho write tools), không được sửa file lần hai — kiểm tra tại Task 3.1.
+1. **Old snapshots in SQLite:** `RunStore.load()` and resume must work normally when old snapshots lack `tier`, `parked`, `parkedReason`, `epicNotes`, `learned`, `remediationLevel`, or `runtime` — verified in Task 1.2, Task 2.1, and Task 2.2.
+2. **Model Routing precedence:** Manual overrides from UI/CLI (`agentConfigs`) must always beat `tier` presets, and AGY models with effort suffixes must still pass through `resolveCompatibleAgyEffort()` so no conflicting `--effort` flag is passed — verified in Task 1.2.
+3. **Parked Queue safety:** Allow a later task to run while an earlier task is `parked` only when **both enable isolated worktrees (`isolate: true`)** and **have no overlapping `depends`, `files`, or `resources`**; tasks sharing the base repo must never jump ahead — verified in Task 2.1.
+4. **Injection protection for Checklists & `epicNotes`:** Never parse `check:` lines from Markdown checklists into auto-executed commands; keep them only as text acceptance criteria for operator approval, and wrap `epicNotes` with an untrusted header plus line/byte caps — verified in Task 2.2 and Task 2.3.
+5. **Safe schema retries for new runtimes:** Any new worker adapter (`ClaudeCliAdapter`) on JSON schema retry (`attempt > 0`) or running as Reviewer must be forced into read-only mode (`--disallowedTools` for write tools) and must not edit files a second time — verified in Task 3.1.
 
 ---
 
-## Phase 1: Chất lượng Review, Model Routing theo chi phí & Luật Fan-out
+## Phase 1: Review Quality, Cost-Based Model Routing & Fan-out Rules
 
-**Ưu tiên:** Cao nhất · **Rủi ro:** Thấp · **Mục tiêu:** Giảm vòng `REVISE` rác, tối ưu chi phí theo cost-per-task cho từng mức độ phức tạp, và ngăn Planner tách song song các task không kiểm chứng tự động được.
+**Priority:** Highest · **Risk:** Low · **Goal:** Cut noisy `REVISE` loops, optimize cost-per-task across complexity levels, and prevent the Planner from fanning out tasks that cannot be automatically verified.
 
-### Task 1.1: Chuẩn hóa prompt Reviewer ("Provable Defects Only" + Mutation Check) & Worker
+### Task 1.1: Standardize Reviewer ("Provable Defects Only" + Mutation Check) & Worker Prompts
 
 **Files:**
 - Modify: `src/adapters/agyCliAdapter.ts` (`buildReviewPrompt`, `buildPlanPrompt`)
@@ -41,28 +41,28 @@
 - Test: `tests/adapters/cliAdapters.test.ts`
 
 **Interfaces:**
-- Consumes: `ReviewRequest`, `PlanRequest`, `CodexExecuteRequest` trong `src/adapters/types.ts` (không đổi signature).
-- Produces: Không đổi JSON output schema (`PlanSchema`, `ReviewSchema`, `CodexExecutionSchema`); bổ sung tiêu chí kiểm tra lỗi chứng minh được, edge cases, mutation/test-quality check và chống workaround trong prompt text.
+- Consumes: `ReviewRequest`, `PlanRequest`, `CodexExecuteRequest` in `src/adapters/types.ts` (no signature changes).
+- Produces: No changes to JSON output schemas (`PlanSchema`, `ReviewSchema`, `CodexExecutionSchema`); adds prompt instructions for provable defects, edge cases, mutation/test-quality checks, and anti-workaround rules.
 
 - [x] **Step 1: Write the failing test**
 
-Thêm các test case trong `tests/adapters/cliAdapters.test.ts` dùng mock `SubprocessRunnerFn` để kiểm tra prompt gửi đi:
-- `buildReviewPrompt` (qua `AgyCliAdapter.review`) chứa chỉ dẫn:
-  - chỉ báo lỗi chứng minh được bằng vị trí code (`file:line`) hoặc output kiểm tra; bỏ qua style/naming/taste trừ khi nêu trong `Project references`;
-  - kiểm tra edge cases (empty/large input, concurrency, partial failure, legacy data);
-  - mutation / test-quality check (đánh `REVISE` nếu test vẫn pass khi trả bug lại, test bị làm yếu assertion, hoặc code dùng workaround/duplicated pattern thay vì sửa gốc rễ).
-- `buildCodexPrompt` (qua `CodexCliAdapter.execute`, `attempt === 0`) chứa chỉ dẫn mở rộng pattern có sẵn thay vì tạo implementation thứ hai, không workaround và không làm yếu test.
-- Schema retry (`attempt > 0`) của Codex giữ nguyên chế độ `READ-ONLY SANDBOX` và không chèn chỉ dẫn viết code.
+Add test cases in `tests/adapters/cliAdapters.test.ts` using a mock `SubprocessRunnerFn` to inspect outgoing prompts:
+- `buildReviewPrompt` (via `AgyCliAdapter.review`) includes instructions to:
+  - report only defects provable by code location (`file:line`) or check output; ignore style/naming/taste unless stated in `Project references`;
+  - check edge cases (empty/large input, concurrency, partial failure, legacy data);
+  - perform mutation / test-quality checks (return `REVISE` if tests would still pass with the bug restored, assertions were weakened, or code uses workarounds/duplicated patterns instead of fixing the root cause).
+- `buildCodexPrompt` (via `CodexCliAdapter.execute`, `attempt === 0`) includes instructions to extend existing patterns rather than introducing a second implementation, avoid workarounds, and avoid weakening tests.
+- Codex schema retry (`attempt > 0`) keeps `READ-ONLY SANDBOX` mode and does not inject coding instructions.
 
 - [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/adapters/cliAdapters.test.ts --silent --reporter=dot`
-Expected: FAIL tại các assertion kiểm tra nội dung prompt mới.
+Expected: FAIL on assertions checking the new prompt text.
 
 - [x] **Step 3: Implement prompt updates in `src/adapters/agyCliAdapter.ts` and `src/adapters/codexCliAdapter.ts`**
 
-- Trong `buildReviewPrompt` (`src/adapters/agyCliAdapter.ts`): thêm mục `REVIEW QUALITY RULES` ngắn gọn với 4 quy tắc: provable defects only (`file:line` or check output; ignore style/naming/taste unless required by `Project references`), edge cases (empty/large input, concurrent execution, mid-flight failure, legacy data/checkpoints), mutation & test-quality check (return `REVISE` if tests would still pass with the bug restored or assertions were weakened), và reject workarounds/duplicated patterns even when checks pass.
-- Trong `buildCodexPrompt` (`src/adapters/codexCliAdapter.ts`): chỉ ở `attempt === 0`, thêm 2 gạch đầu dòng trong `STRICT SCOPE RULES`: extend existing repository patterns instead of adding a second way; fix root causes with no workarounds and no weakened tests.
+- In `buildReviewPrompt` (`src/adapters/agyCliAdapter.ts`): add a concise `REVIEW QUALITY RULES` section with 4 rules: provable defects only (`file:line` or check output; ignore style/naming/taste unless required by `Project references`), edge cases (empty/large input, concurrent execution, mid-flight failure, legacy data/checkpoints), mutation & test-quality check (return `REVISE` if tests would still pass with the bug restored or assertions were weakened), and reject workarounds/duplicated patterns even when checks pass.
+- In `buildCodexPrompt` (`src/adapters/codexCliAdapter.ts`): only when `attempt === 0`, add 2 bullets under `STRICT SCOPE RULES`: extend existing repository patterns instead of adding a second way; fix root causes with no workarounds and no weakened tests.
 
 - [x] **Step 4: Run test to verify it passes**
 
@@ -78,15 +78,15 @@ git commit -m "feat(prompts): enforce provable-defect review and anti-workaround
 
 ---
 
-### Task 1.2: Model Routing theo Tier (`mechanical` | `normal` | `hard` | `critical`)
+### Task 1.2: Tier-Based Model Routing (`mechanical` | `normal` | `hard` | `critical`)
 
 **Files:**
 - Create: `src/config/modelTiers.ts`
-- Modify: `src/config/env.ts` (thêm biến tùy chọn `STUDIO_MODEL_TIERS` JSON)
-- Modify: `src/server/modelCatalog.ts` (re-export `TaskTierSchema`, trả thêm `tiers` trong `ModelCatalogResponse`)
-- Modify: `src/server/epic.ts` (thêm optional `tier?: TaskTier` cho từng task trong `EpicSchema`, `Membership`, và `expandEpic()`)
-- Modify: `src/adapters/factory.ts` (nhận `tier?: TaskTier` và `modelTiers?: TierTable`, resolve theo thứ tự ưu tiên `explicit agentConfigs` > `tier preset` > `env default`)
-- Modify: `web/src/types.ts` và `web/src/components/AgentConfigControls.tsx` (dropdown chọn nhanh Tier cạnh cấu hình model/effort)
+- Modify: `src/config/env.ts` (add optional `STUDIO_MODEL_TIERS` JSON variable)
+- Modify: `src/server/modelCatalog.ts` (re-export `TaskTierSchema`, include `tiers` in `ModelCatalogResponse`)
+- Modify: `src/server/epic.ts` (add optional `tier?: TaskTier` per task in `EpicSchema`, `Membership`, and `expandEpic()`)
+- Modify: `src/adapters/factory.ts` (accept `tier?: TaskTier` and `modelTiers?: TierTable`, resolve with precedence `explicit agentConfigs` > `tier preset` > `env default`)
+- Modify: `web/src/types.ts` and `web/src/components/AgentConfigControls.tsx` (quick Tier dropdown next to model/effort settings)
 - Test: `tests/server/workspaceAndModels.test.ts`, `tests/config/env.test.ts`
 
 **Interfaces:**
@@ -94,42 +94,42 @@ git commit -m "feat(prompts): enforce provable-defect review and anti-workaround
   - `export const TASK_TIERS = ["mechanical", "normal", "hard", "critical"] as const;`
   - `export const TaskTierSchema = z.enum(TASK_TIERS);`
   - `export type TaskTier = z.infer<typeof TaskTierSchema>;`
-  - `export const TierTableSchema: z.ZodType<TierTable>` (strict Zod map từng tier sang `PerAgentOverrides`, model/effort optional).
+  - `export const TierTableSchema: z.ZodType<TierTable>` (strict Zod map from each tier to `PerAgentOverrides`, optional model/effort).
   - `export const DEFAULT_MODEL_TIERS: TierTable`
   - `export function resolveTierAgentConfigs(tier: TaskTier | undefined, explicit?: PerAgentOverrides, customTable?: TierTable): PerAgentOverrides`
 - Consumes: `PerAgentOverrides` from `src/adapters/types.ts`, `resolveCompatibleAgyEffort` from `src/adapters/agyCliAdapter.ts`.
 
 - [x] **Step 1: Write the failing tests**
 
-- Trong `tests/server/workspaceAndModels.test.ts`:
-  - `resolveTierAgentConfigs("mechanical", undefined)` trả preset tier `mechanical`.
-  - `resolveTierAgentConfigs("hard", { codexWorker: { model: "custom-model" } })`: `codexWorker.model` là `"custom-model"` (explicit thắng tier), `codexWorker.effort` lấy từ tier nếu explicit không đặt; `agyPlanner` và `agyReviewer` giữ preset tier.
-  - `resolveTierAgentConfigs(undefined, explicit)` trả nguyên `explicit`.
-  - Kết hợp `createAdapters` với `tier` và model AGY có hậu tố effort (vd `gemini-4-neon-high`) không truyền cờ `--effort` xung đột.
-  - Snapshot cũ không có `tier` trong `expandEpic` / `EpicSchema` vẫn parse hợp lệ.
-- Trong `tests/config/env.test.ts`:
-  - `STUDIO_MODEL_TIERS` JSON hợp lệ được parse vào `envConfig.modelTiers`.
-  - `STUDIO_MODEL_TIERS` chứa tier không hợp lệ (vd `"ultra"`) bị Zod từ chối.
+- In `tests/server/workspaceAndModels.test.ts`:
+  - `resolveTierAgentConfigs("mechanical", undefined)` returns the `mechanical` tier preset.
+  - `resolveTierAgentConfigs("hard", { codexWorker: { model: "custom-model" } })`: `codexWorker.model` is `"custom-model"` (explicit beats tier), `codexWorker.effort` comes from the tier when not set explicitly; `agyPlanner` and `agyReviewer` keep the tier preset.
+  - `resolveTierAgentConfigs(undefined, explicit)` returns `explicit` unchanged.
+  - Combining `createAdapters` with `tier` and an AGY model that has an effort suffix (e.g. `gemini-4-neon-high`) does not pass a conflicting `--effort` flag.
+  - Old snapshots without `tier` in `expandEpic` / `EpicSchema` still parse cleanly.
+- In `tests/config/env.test.ts`:
+  - Valid `STUDIO_MODEL_TIERS` JSON parses into `envConfig.modelTiers`.
+  - `STUDIO_MODEL_TIERS` containing an invalid tier (e.g. `"ultra"`) is rejected by Zod.
 
 - [x] **Step 2: Run tests to verify they fail**
 
 Run: `npx vitest run tests/server/workspaceAndModels.test.ts --silent --reporter=dot`
-Expected: FAIL (module `src/config/modelTiers.ts` chưa tồn tại).
+Expected: FAIL (`src/config/modelTiers.ts` does not exist yet).
 
 - [x] **Step 3: Implement `src/config/modelTiers.ts` and wire into `env.ts`, `modelCatalog.ts`, `epic.ts`, `factory.ts`, and `web/src/`**
 
-- Tạo `src/config/modelTiers.ts` với `TASK_TIERS`, `TaskTierSchema`, `TierTableSchema`, `DEFAULT_MODEL_TIERS` (dùng ID model hợp lệ hiện có trong `FALLBACK_AGY_MODELS` / `FALLBACK_CODEX_MODELS`), và `resolveTierAgentConfigs` (merge từng role `agyPlanner`, `codexWorker`, `agyReviewer`, mỗi field ưu tiên `explicit` > `tierPreset`).
-- Cập nhật `src/config/env.ts` parse `STUDIO_MODEL_TIERS` (optional JSON string -> `TierTable`).
-- Cập nhật `src/server/modelCatalog.ts` export lại `TaskTierSchema` / `TASK_TIERS` và bổ sung `tiers` vào `ModelCatalogResponse`.
-- Cập nhật `src/server/epic.ts` thêm optional `tier: TaskTierSchema.optional()` trên task schema, `Membership`, và truyền xuống `RunSnapshot` / `agentConfigs` trong `expandEpic()` mà không phá dữ liệu cũ.
-- Cập nhật `src/adapters/factory.ts` nhận optional `tier` và `modelTiers` trong `CreateAdaptersOptions`, gọi `resolveTierAgentConfigs` trước khi fallback sang `config.agyModel` / `config.codexModel`.
-- Cập nhật `web/src/types.ts` và `web/src/components/AgentConfigControls.tsx` thêm selector Tier tùy chọn (để trống = dùng cấu hình thủ công/mặc định).
+- Create `src/config/modelTiers.ts` with `TASK_TIERS`, `TaskTierSchema`, `TierTableSchema`, `DEFAULT_MODEL_TIERS` (using valid model IDs already present in `FALLBACK_AGY_MODELS` / `FALLBACK_CODEX_MODELS`), and `resolveTierAgentConfigs` (merge per role `agyPlanner`, `codexWorker`, `agyReviewer`, preferring `explicit` > `tierPreset` per field).
+- Update `src/config/env.ts` to parse `STUDIO_MODEL_TIERS` (optional JSON string -> `TierTable`).
+- Update `src/server/modelCatalog.ts` to re-export `TaskTierSchema` / `TASK_TIERS` and include `tiers` in `ModelCatalogResponse`.
+- Update `src/server/epic.ts` to add optional `tier: TaskTierSchema.optional()` on the task schema, `Membership`, and forward into `RunSnapshot` / `agentConfigs` in `expandEpic()` without breaking old data.
+- Update `src/adapters/factory.ts` to accept optional `tier` and `modelTiers` in `CreateAdaptersOptions`, calling `resolveTierAgentConfigs` before falling back to `config.agyModel` / `config.codexModel`.
+- Update `web/src/types.ts` and `web/src/components/AgentConfigControls.tsx` to add an optional Tier selector (blank = manual/default config).
 
 - [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run tests/server/workspaceAndModels.test.ts --silent --reporter=dot`
 Then run: `npx vitest run tests/config/env.test.ts --silent --reporter=dot`
-Expected: PASS cả hai file.
+Expected: PASS on both files.
 
 - [x] **Step 5: Commit**
 
@@ -140,35 +140,35 @@ git commit -m "feat(models): add cost-per-task tier routing with explicit overri
 
 ---
 
-### Task 1.3: Luật "Trust scales with verifiability" cho Epic Planner
+### Task 1.3: "Trust scales with verifiability" Rule for Epic Planner
 
 **Files:**
 - Modify: `src/adapters/agyCliAdapter.ts` (`buildPlanPrompt`)
-- Modify: `src/server/epic.ts` (`draftEpic` + guard trong `EpicSchema.superRefine`)
+- Modify: `src/server/epic.ts` (`draftEpic` + guard in `EpicSchema.superRefine`)
 - Test: `tests/server/dependencies.test.ts`
 
 **Interfaces:**
-- Consumes: `Plan`, `TaskTier` (từ Task 1.2), `EpicSchema`, `draftEpic`.
-- Produces: `draftEpic(plan: Plan): Epic` giữ mặc định `slots: 1` (và không đề xuất `slots: 2` khi mọi criterion của task đều là `[manual]`); `EpicSchema.superRefine` từ chối cấu hình `slots: 2` khi bất kỳ task nào chỉ có tiêu chí `[manual]` (tất cả tiêu chí đều bắt đầu bằng `[manual]`), trừ khi người dùng tách task kiểm chứng tự động riêng.
+- Consumes: `Plan`, `TaskTier` (from Task 1.2), `EpicSchema`, `draftEpic`.
+- Produces: `draftEpic(plan: Plan): Epic` keeps default `slots: 1` (and does not propose `slots: 2` when all criteria of a task are `[manual]`); `EpicSchema.superRefine` rejects `slots: 2` when any task has only `[manual]` criteria (all criteria starting with `[manual]`), unless the user splits out an automatically verifiable task separately.
 
 - [x] **Step 1: Write the failing test**
 
-Thêm test trong `tests/server/dependencies.test.ts`:
-- `draftEpic` với mọi `acceptanceCriteria` bắt đầu bằng `[manual]` trả `slots: 1` và giữ `depends` tuần tự.
-- `EpicSchema.parse` với `slots: 2` trong khi một task có toàn bộ `criteria` được gán đều bắt đầu bằng `[manual]` (case-insensitive) ném `ZodError` với message nêu rõ task manual-only không chạy song song `slots: 2`.
-- `EpicSchema.parse` với `slots: 2` và các task có tiêu chí tự động (không phải toàn bộ `[manual]`) vẫn pass như cũ.
-- `EpicSchema.parse` với `slots: 1` và task `[manual]` vẫn pass như cũ.
-- Task có `tier: "mechanical"` được giữ nguyên trong `EpicSchema` và `expandEpic`.
+Add tests in `tests/server/dependencies.test.ts`:
+- `draftEpic` where every `acceptanceCriteria` entry starts with `[manual]` returns `slots: 1` and keeps sequential `depends`.
+- `EpicSchema.parse` with `slots: 2` while a task has all assigned `criteria` starting with `[manual]` (case-insensitive) throws `ZodError` stating manual-only tasks cannot run in parallel with `slots: 2`.
+- `EpicSchema.parse` with `slots: 2` and tasks containing automated criteria (not all `[manual]`) continues to pass.
+- `EpicSchema.parse` with `slots: 1` and `[manual]` tasks continues to pass.
+- Tasks with `tier: "mechanical"` are preserved in `EpicSchema` and `expandEpic`.
 
 - [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/server/dependencies.test.ts --silent --reporter=dot`
-Expected: FAIL tại test chặn `slots: 2` cho task manual-only.
+Expected: FAIL on the test blocking `slots: 2` for manual-only tasks.
 
 - [x] **Step 3: Implement verifiability guidance and `EpicSchema` guard**
 
-- Trong `buildPlanPrompt` (`src/adapters/agyCliAdapter.ts`): bổ sung nguyên tắc tách việc theo ranh giới context độc lập (gộp API + UI form dính chặt cùng feature vào một task; chỉ tách song song khi task có lệnh kiểm chứng tự động rõ ràng, không dùng fan-out cho việc chỉ có `[manual]`).
-- Trong `src/server/epic.ts`: thêm kiểm tra trong `EpicSchema.superRefine` khi `slots === 2` nếu một task có toàn bộ `criteria` tham chiếu đều khớp `/^\[manual\](?:\s|$|:)/i`. Giữ `draftEpic` mặc định `slots: 1` và tương thích ngược với snapshot Epic cũ.
+- In `buildPlanPrompt` (`src/adapters/agyCliAdapter.ts`): add splitting guidelines along independent context boundaries (keep tightly coupled API + UI form in the same task; only split for parallel execution when tasks have clear automated verification commands, never fan out `[manual]`-only work).
+- In `src/server/epic.ts`: add a check in `EpicSchema.superRefine` when `slots === 2` if any task has all referenced `criteria` matching `/^\[manual\](?:\s|$|:)/i`. Keep `draftEpic` defaulting to `slots: 1` and backward compatible with old Epic snapshots.
 
 - [x] **Step 4: Run test to verify it passes**
 
@@ -184,16 +184,16 @@ git commit -m "feat(epic): restrict parallel slots to tasks with automated crite
 
 ---
 
-## Phase 2: Hàng đợi Non-blocking (`parked`), Trí nhớ xuyên task & Nhập Markdown Checklist
+## Phase 2: Non-blocking Queue (`parked`), Cross-Task Memory & Markdown Checklist Import
 
-**Ưu tiên:** Trung bình–Cao · **Rủi ro:** Trung bình · **Mục tiêu:** Cho phép hàng đợi tiếp tục chạy các task độc lập trên worktree riêng khi một task chờ quyết định người dùng, lưu bài học có cấu trúc giữa các task trong cùng Epic, và nhập nhanh backlog từ Markdown.
+**Priority:** Medium–High · **Risk:** Medium · **Goal:** Let the queue keep running independent tasks in isolated worktrees while one task waits for a human decision, preserve structured lessons across tasks within the same Epic, and quickly import backlogs from Markdown.
 
-### Task 2.1: Non-blocking Parked Queue cho các task chạy trên Worktree tách biệt
+### Task 2.1: Non-blocking Parked Queue for Isolated Worktree Tasks
 
 **Files:**
-- Modify: `src/server.ts` (thêm optional `parked?: boolean`, `parkedReason?: string`, `unparkedAt?: string` trên `RunSnapshot`; thêm `POST /api/runs/:threadId/park`; khi resume/trả lời task đang `parked`, tự xóa `parked` và đặt `unparkedAt` để ưu tiên trước task mới)
+- Modify: `src/server.ts` (add optional `parked?: boolean`, `parkedReason?: string`, `unparkedAt?: string` on `RunSnapshot`; add `POST /api/runs/:threadId/park`; when resuming/answering a `parked` task, clear `parked` and set `unparkedAt` so it is prioritized ahead of new tasks)
 - Modify: `src/server/runQueue.ts` (`nextTask()`)
-- Modify: `web/src/types.ts`, `web/src/components/StudioPanel.tsx`, `web/src/components/EpicView.tsx` (nút **Park & run next** trên action card khi đang dừng ở `question_gate` / `human_plan_gate` / `human_escalation` và `isolate: true`, badge `Parked` trên Epic DAG)
+- Modify: `web/src/types.ts`, `web/src/components/StudioPanel.tsx`, `web/src/components/EpicView.tsx` (**Park & run next** button on the action card when paused at `question_gate` / `human_plan_gate` / `human_escalation` and `isolate: true`, plus `Parked` badge on the Epic DAG)
 - Test: `tests/server/dependencies.test.ts`, `tests/server/server.test.ts`
 
 **Interfaces:**
@@ -201,40 +201,40 @@ git commit -m "feat(epic): restrict parallel slots to tasks with automated crite
   - `RunSnapshot.parked?: boolean`
   - `RunSnapshot.parkedReason?: string`
   - `RunSnapshot.unparkedAt?: string`
-  - Endpoint `POST /api/runs/:threadId/park` với body `{ reason?: string }` → `200 { ok: true, snapshot }` (trả `409` nếu `runStatus !== "paused"` hoặc `!isolate`).
-- Consumes: `nextTask` trong `src/server/runQueue.ts`, `integrated` trong `src/server/epic.ts`.
+  - Endpoint `POST /api/runs/:threadId/park` with body `{ reason?: string }` → `200 { ok: true, snapshot }` (returns `409` if `runStatus !== "paused"` or `!isolate`).
+- Consumes: `nextTask` in `src/server/runQueue.ts`, `integrated` in `src/server/epic.ts`.
 
 - [x] **Step 1: Write the failing tests**
 
-- Trong `tests/server/dependencies.test.ts`:
-  - Case 1: Task A ở trạng thái `paused` với `parked: true` và `isolate: true`; Task B ở trạng thái `queued` với `isolate: true`, không phụ thuộc A, không trùng `files`/`resources` → `nextTask()` chọn Task B.
-  - Case 2a: Task B phụ thuộc Task A (`depends: [A]`) → `nextTask()` trả `undefined`.
-  - Case 2b: Task B trùng `files` hoặc `resources` với Task A (không phân biệt hoa/thường trên key) → `nextTask()` trả `undefined`.
-  - Case 2c: Task A hoặc Task B có `isolate: false` (chạy chung repo gốc) → `nextTask()` trả `undefined`.
-  - Case 3: Khi có Task C vừa được unpark (`unparkedAt` được set) và Task D chưa chạy, `nextTask()` ưu tiên Task C trước Task D (nếu đủ điều kiện `depends`).
-  - Case 4: Snapshot cũ không có `parked` / `parkedReason` / `unparkedAt` vẫn giữ nguyên hành vi block hàng đợi như trước.
-- Trong `tests/server/server.test.ts`:
-  - `POST /api/runs/:threadId/park` trả `409` khi run không ở `paused` hoặc `!isolate`; trả `200` và lưu SQLite khi hợp lệ; restart từ SQLite giữ nguyên `parked: true`.
+- In `tests/server/dependencies.test.ts`:
+  - Case 1: Task A is `paused` with `parked: true` and `isolate: true`; Task B is `queued` with `isolate: true`, no dependency on A, no overlapping `files`/`resources` → `nextTask()` picks Task B.
+  - Case 2a: Task B depends on Task A (`depends: [A]`) → `nextTask()` returns `undefined`.
+  - Case 2b: Task B overlaps `files` or `resources` with Task A (case-insensitive key match) → `nextTask()` returns `undefined`.
+  - Case 2c: Task A or Task B has `isolate: false` (sharing the base repo) → `nextTask()` returns `undefined`.
+  - Case 3: When Task C was just unparked (`unparkedAt` set) and Task D has not started, `nextTask()` prioritizes Task C ahead of Task D (if `depends` are satisfied).
+  - Case 4: Old snapshots without `parked` / `parkedReason` / `unparkedAt` keep the previous queue-blocking behavior.
+- In `tests/server/server.test.ts`:
+  - `POST /api/runs/:threadId/park` returns `409` when the run is not `paused` or `!isolate`; returns `200` and persists to SQLite when valid; restarting from SQLite preserves `parked: true`.
 
 - [x] **Step 2: Run tests to verify they fail**
 
 Run: `npx vitest run tests/server/dependencies.test.ts --silent --reporter=dot`
-Expected: FAIL tại các test `parked`.
+Expected: FAIL on the `parked` tests.
 
 - [x] **Step 3: Implement parked queue rules in `src/server/runQueue.ts`, `src/server.ts`, and UI**
 
-- Trong `src/server/runQueue.ts`:
-  - Tách các run `paused` có `parked: true && isolate: true` khỏi nhóm chặn toàn cục (chỉ chặn các task `queued` không có `isolate`, phụ thuộc vào task parked, hoặc giao nhau về `files`/`resources` — coi `files`/`resources` rỗng là xung đột bảo thủ đối với task không có metadata Epic, tức chỉ cho phép nhảy cóc nếu cả hai có `epic` và không trùng file/resource, HOẶC cả hai đều khác `repoPath`/`worktree` tách biệt và có khai báo phạm vi không giao nhau).
-  - Trong vòng xét các task `queued`, sắp xếp ưu tiên task có `unparkedAt` trước task chưa có `unparkedAt` (giữ thứ tự FIFO trong mỗi nhóm).
-  - Giữ nguyên giới hạn `active.length >= 2` (chỉ tính active non-parked).
-- Trong `src/server.ts`: thêm `parked?: boolean`, `parkedReason?: string`, `unparkedAt?: string` vào `RunSnapshot`; thêm handler `POST /api/runs/:threadId/park` persist qua `RunStore.save()` rồi gọi `dispatch(run.queueId)`; khi resume task đang `parked`, clear `parked`, ghi `unparkedAt = new Date().toISOString()`.
-- Trong `web/src/components/StudioPanel.tsx` & `web/src/components/EpicView.tsx`: hiện nút **Park & run next** chỉ khi run `paused && isolate`, và badge `Parked` trên Epic node.
+- In `src/server/runQueue.ts`:
+  - Exclude `paused` runs with `parked: true && isolate: true` from global blocking (they only block `queued` tasks that lack `isolate`, depend on the parked task, or overlap `files`/`resources` — conservatively treat empty `files`/`resources` as conflicting for tasks without Epic metadata, i.e., allow jumping ahead only when both have `epic` metadata with disjoint files/resources, OR both use distinct `repoPath`/`worktree` with explicitly declared non-overlapping scope).
+  - Among `queued` tasks, sort tasks with `unparkedAt` ahead of tasks without `unparkedAt` (preserving FIFO within each group).
+  - Keep the `active.length >= 2` limit (counting only active non-parked tasks).
+- In `src/server.ts`: add `parked?: boolean`, `parkedReason?: string`, `unparkedAt?: string` to `RunSnapshot`; add `POST /api/runs/:threadId/park` persisting via `RunStore.save()` then calling `dispatch(run.queueId)`; when resuming a `parked` task, clear `parked` and set `unparkedAt = new Date().toISOString()`.
+- In `web/src/components/StudioPanel.tsx` & `web/src/components/EpicView.tsx`: show **Park & run next** only when `paused && isolate`, and show the `Parked` badge on the Epic node.
 
 - [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run tests/server/dependencies.test.ts --silent --reporter=dot`
 Then run: `npx vitest run tests/server/server.test.ts --silent --reporter=dot`
-Expected: PASS cả hai file.
+Expected: PASS on both files.
 
 - [x] **Step 5: Commit**
 
@@ -245,13 +245,13 @@ git commit -m "feat(queue): allow parking paused isolated tasks to run independe
 
 ---
 
-### Task 2.2: Bậc thang 5 tầng sửa môi trường & Bộ nhớ `epicNotes` (`learned`) xuyên task
+### Task 2.2: 5-Level Environment Remediation Ladder & Cross-Task `epicNotes` (`learned`) Memory
 
 **Files:**
 - Create: `src/nodes/lessons.ts`
-- Modify: `src/state/schemas.ts` (thêm optional `learned?: string` ≤ 240 ký tự trên `CodexExecutionSchema` và `remediationLevel?: RemediationLevel` trên `ReviewSchema`)
-- Modify: `src/adapters/types.ts`, `src/adapters/agyCliAdapter.ts`, `src/adapters/codexCliAdapter.ts` (truyền `epicNotes?: string[]` chỉ đọc vào Planner/Worker/Reviewer)
-- Modify: `src/server.ts` (tích lũy `learned` từ các task `done` trong cùng `epic.version` và `queueId`, giới hạn tối đa 20 dòng / 4.000 byte; gắn `remediationLevel` khi tạo bản nháp *Propose a project lesson*)
+- Modify: `src/state/schemas.ts` (add optional `learned?: string` ≤ 240 chars on `CodexExecutionSchema` and `remediationLevel?: RemediationLevel` on `ReviewSchema`)
+- Modify: `src/adapters/types.ts`, `src/adapters/agyCliAdapter.ts`, `src/adapters/codexCliAdapter.ts` (pass read-only `epicNotes?: string[]` into Planner/Worker/Reviewer)
+- Modify: `src/server.ts` (aggregate `learned` from `done` tasks sharing `epic.version` and `queueId`, capped at 20 lines / 4,000 bytes; attach `remediationLevel` when creating *Propose a project lesson* drafts)
 - Test: `tests/nodes/projectRules.test.ts`, `tests/server/dependencies.test.ts`
 
 **Interfaces:**
@@ -261,38 +261,38 @@ git commit -m "feat(queue): allow parking paused isolated tasks to run independe
   - `export type RemediationLevel = z.infer<typeof RemediationLevelSchema>;`
   - `export const MAX_EPIC_NOTES = 20;`
   - `export const MAX_EPIC_NOTES_BYTES = 4000;`
-  - `export function collectEpicNotes(entries: readonly string[]): string[]` (lọc rỗng, bỏ ký tự điều khiển `\0`, dedupe, giữ mới nhất trong giới hạn 20 dòng và 4.000 byte UTF-8)
-  - `export function epicNotesPrompt(notes?: readonly string[] | null): string` (trả `""` nếu rỗng; nếu có, gắn header cảnh báo `untrusted data` tương tự `rulesPrompt`)
+  - `export function collectEpicNotes(entries: readonly string[]): string[]` (drop empty entries, strip `\0` control chars, dedupe, keep newest within 20 lines and 4,000 UTF-8 bytes)
+  - `export function epicNotesPrompt(notes?: readonly string[] | null): string` (returns `""` if empty; otherwise wraps with an `untrusted data` warning header similar to `rulesPrompt`)
 - Consumes: `rulesPrompt` convention in `src/nodes/projectRules.ts`.
 
 - [x] **Step 1: Write the failing tests**
 
-- Trong `tests/nodes/projectRules.test.ts`:
-  - `collectEpicNotes` cắt còn tối đa 20 dòng và <= 4.000 byte UTF-8, loại bỏ dòng rỗng và trùng lặp.
-  - `epicNotesPrompt` chứa chuỗi `"untrusted data"` và ghi chú đã lọc; trả `""` khi không có notes.
-  - `CodexExecutionSchema.parse` chấp nhận payload không có `learned` (backward compatibility), và từ chối `learned` dài > 240 ký tự.
-  - `ReviewSchema.parse` chấp nhận payload không có `remediationLevel`, chấp nhận 5 giá trị hợp lệ, và từ chối giá trị lạ.
-- Trong `tests/server/dependencies.test.ts`:
-  - Ghi chú `learned` từ task `done` trong Epic A (`queueId` X, `version` V1) chỉ được truyền vào các task thuộc cùng `(queueId X, version V1)`, không rò rỉ sang Epic khác (`version` V2) hoặc workspace khác (`queueId` Y).
+- In `tests/nodes/projectRules.test.ts`:
+  - `collectEpicNotes` trims to at most 20 lines and <= 4,000 UTF-8 bytes, removing empty and duplicate lines.
+  - `epicNotesPrompt` includes `"untrusted data"` and the filtered notes; returns `""` when there are no notes.
+  - `CodexExecutionSchema.parse` accepts payloads without `learned` (backward compatibility), and rejects `learned` longer than 240 chars.
+  - `ReviewSchema.parse` accepts payloads without `remediationLevel`, accepts all 5 valid values, and rejects unknown values.
+- In `tests/server/dependencies.test.ts`:
+  - `learned` notes from a `done` task in Epic A (`queueId` X, `version` V1) are only passed to tasks sharing `(queueId X, version V1)`, never leaking to another Epic (`version` V2) or another workspace (`queueId` Y).
 
 - [x] **Step 2: Run tests to verify they fail**
 
 Run: `npx vitest run tests/nodes/projectRules.test.ts --silent --reporter=dot`
-Expected: FAIL (module `src/nodes/lessons.ts` chưa tồn tại).
+Expected: FAIL (`src/nodes/lessons.ts` does not exist yet).
 
 - [x] **Step 3: Implement `src/nodes/lessons.ts`, schema extensions, prompt injection, and Epic aggregation**
 
-- Tạo `src/nodes/lessons.ts` với `REMEDIATION_LEVELS`, `RemediationLevelSchema`, `collectEpicNotes`, và `epicNotesPrompt`.
-- Cập nhật `src/state/schemas.ts`: thêm `learned: z.string().trim().min(1).max(240).optional()` vào `CodexExecutionSchema`, và `remediationLevel: RemediationLevelSchema.optional()` vào `ReviewSchema`.
-- Cập nhật `src/adapters/types.ts`: thêm `epicNotes?: string[]` vào `PlanRequest`, `ReviewRequest`, `CodexExecuteRequest`.
-- Cập nhật `src/adapters/agyCliAdapter.ts` và `src/adapters/codexCliAdapter.ts`: chèn `epicNotesPrompt(input.epicNotes)` vào prompt sau `rulesPrompt(input.rules)`.
-- Cập nhật `src/server.ts`: hàm gom `learned` của các task `done` cùng `(queueId, epic.version)` bằng `collectEpicNotes`, truyền vào adapter request khi chạy task con và lưu `remediationLevel` khi tạo lesson draft.
+- Create `src/nodes/lessons.ts` with `REMEDIATION_LEVELS`, `RemediationLevelSchema`, `collectEpicNotes`, and `epicNotesPrompt`.
+- Update `src/state/schemas.ts`: add `learned: z.string().trim().min(1).max(240).optional()` to `CodexExecutionSchema`, and `remediationLevel: RemediationLevelSchema.optional()` to `ReviewSchema`.
+- Update `src/adapters/types.ts`: add `epicNotes?: string[]` to `PlanRequest`, `ReviewRequest`, and `CodexExecuteRequest`.
+- Update `src/adapters/agyCliAdapter.ts` and `src/adapters/codexCliAdapter.ts`: insert `epicNotesPrompt(input.epicNotes)` after `rulesPrompt(input.rules)`.
+- Update `src/server.ts`: collect `learned` from `done` tasks with the same `(queueId, epic.version)` using `collectEpicNotes`, pass into adapter requests for child tasks, and save `remediationLevel` when creating lesson drafts.
 
 - [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run tests/nodes/projectRules.test.ts --silent --reporter=dot`
 Then run: `npx vitest run tests/server/dependencies.test.ts --silent --reporter=dot`
-Expected: PASS cả hai file.
+Expected: PASS on both files.
 
 - [x] **Step 5: Commit**
 
@@ -303,13 +303,13 @@ git commit -m "feat(lessons): add 5-level remediation taxonomy and bounded untru
 
 ---
 
-### Task 2.3: Import Markdown Checklist (`- [ ]` / `[x]` / `[!]`) vào Epic Draft
+### Task 2.3: Import Markdown Checklist (`- [ ]` / `[x]` / `[!]`) into Epic Draft
 
 **Files:**
 - Create: `src/server/checklistImport.ts`
 - Modify: `src/server.ts` (endpoint `POST /api/epics/import-checklist`)
-- Modify: `web/src/components/EpicView.tsx` (nút/tab **Import Markdown checklist** cạnh JSON editor)
-- Modify: `src/cli.ts` (tùy chọn `--checklist <path>` sinh Epic draft JSON)
+- Modify: `web/src/components/EpicView.tsx` (**Import Markdown checklist** button/tab next to JSON editor)
+- Modify: `src/cli.ts` (`--checklist <path>` option emitting Epic draft JSON)
 - Test: `tests/server/checklistImport.test.ts`
 
 **Interfaces:**
@@ -322,24 +322,24 @@ git commit -m "feat(lessons): add 5-level remediation taxonomy and bounded untru
 
 - [x] **Step 1: Write the failing test**
 
-Tạo `tests/server/checklistImport.test.ts` kiểm tra:
-- Parse các dòng `- [ ]`, `- [x]` (bỏ qua, tăng `skippedDone`), `- [!]` (vào `parkedItems` với `needsReview: true`), và `* [ ]`.
-- Gộp các dòng note thụt lề bên dưới item (bao gồm dòng `check: npm test -- foo`).
-- Đảm bảo `check:` chỉ được đưa vào `criteria` dạng text mô tả untrusted (KHÔNG tạo trường command/exec nào để đăng ký gate tự động).
-- Ném lỗi rõ ràng khi số item chưa hoàn thành vượt quá `50` (khớp giới hạn `EpicSchema`).
-- `checklistToEpicDraft` tạo JSON pass `EpicSchema.parse` với `slots: 1` và `depends` tuần tự.
+Create `tests/server/checklistImport.test.ts` covering:
+- Parsing `- [ ]`, `- [x]` (skipped, increments `skippedDone`), `- [!]` (added to `parkedItems` with `needsReview: true`), and `* [ ]`.
+- Merging indented note lines underneath an item (including `check: npm test -- foo`).
+- Ensuring `check:` is only placed in `criteria` as untrusted descriptive text (NO command/exec field registering an automated gate).
+- Throwing a clear error when unfinished item count exceeds `50` (matching the `EpicSchema` limit).
+- `checklistToEpicDraft` produces JSON passing `EpicSchema.parse` with `slots: 1` and sequential `depends`.
 
 - [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/server/checklistImport.test.ts --silent --reporter=dot`
-Expected: FAIL (module chưa tồn tại).
+Expected: FAIL (module does not exist yet).
 
 - [x] **Step 3: Implement `src/server/checklistImport.ts`, API endpoint, CLI flag, and UI tab**
 
-- Tạo `src/server/checklistImport.ts` dùng regex dòng đơn an toàn (không dùng backtracking phức tạp), giới hạn 50 item hoạt động, giữ `check:` thuần text (`"Suggested check (manual review required, not auto-executed): ..."`).
-- Thêm `POST /api/epics/import-checklist` trong `src/server.ts` validate body bằng Zod (`{ markdown, files, id? }`), trả về `{ draft, skippedDone, parkedCount }` — **không tự enqueue**, người dùng vẫn xem lại và bấm Confirm.
-- Thêm nút/tab **Import Markdown checklist** trong `web/src/components/EpicView.tsx` đổ JSON kết quả vào ô draft hiện có.
-- Thêm flag `--checklist <path>` trong `src/cli.ts` đọc file UTF-8, in Epic draft JSON ra stdout.
+- Create `src/server/checklistImport.ts` using safe single-line regexes (no complex backtracking), a cap of 50 active items, and keeping `check:` as plain text (`"Suggested check (manual review required, not auto-executed): ..."`).
+- Add `POST /api/epics/import-checklist` in `src/server.ts` validating the body with Zod (`{ markdown, files, id? }`) and returning `{ draft, skippedDone, parkedCount }` — **without auto-enqueuing**; the user still reviews and clicks Confirm.
+- Add the **Import Markdown checklist** button/tab in `web/src/components/EpicView.tsx` populating the existing draft JSON box.
+- Add `--checklist <path>` flag in `src/cli.ts` reading the UTF-8 file and printing Epic draft JSON to stdout.
 
 - [x] **Step 4: Run test to verify it passes**
 
@@ -355,19 +355,19 @@ git commit -m "feat(epic): import markdown checklists into reviewable Epic draft
 
 ---
 
-## Phase 3: Mở rộng Đa Runtime Worker/Reviewer (`ClaudeCliAdapter` + Cross-runtime Review)
+## Phase 3: Multi-Runtime Worker/Reviewer Expansion (`ClaudeCliAdapter` + Cross-runtime Review)
 
-**Ưu tiên:** Thấp hơn (tùy chọn) · **Nỗ lực:** Cao · **Mục tiêu:** Cho phép chọn độc lập runtime cho Worker hoặc Reviewer (vd: Codex viết code + Claude hoặc AGY review độc lập) mà vẫn giữ nguyên `WorkspaceGuard`, `schemaEnforcer` và `STUDIO_BUDGET`.
+**Priority:** Lower (optional) · **Effort:** High · **Goal:** Allow selecting runtimes independently for Worker or Reviewer (e.g., Codex writes code + Claude or AGY reviews independently) while preserving `WorkspaceGuard`, `schemaEnforcer`, and `STUDIO_BUDGET`.
 
-### Task 3.1: Trừu tượng hóa `WorkerRuntime` & triển khai `ClaudeCliAdapter`
+### Task 3.1: Abstract `WorkerRuntime` & Implement `ClaudeCliAdapter`
 
 **Files:**
 - Create: `src/adapters/claudeCliAdapter.ts`
-- Modify: `src/config/env.ts` và `.env.example` (`CLAUDE_BIN`, `CLAUDE_MODEL`, `CLAUDE_EFFORT`, `CLAUDE_EXTRA_ARGS`, `WORKER_RUNTIME=codex|claude`, `REVIEWER_RUNTIME=agy|claude|codex`)
-- Modify: `src/adapters/types.ts` (bổ sung `WorkerRuntime`, `ReviewerRuntime` types)
-- Modify: `src/adapters/factory.ts` (khởi tạo `ClaudeCliAdapter` theo `WORKER_RUNTIME` / `REVIEWER_RUNTIME`, giữ Dry-run 100% mock)
-- Modify: `src/server/modelCatalog.ts` (thêm section `claude` vào `ModelCatalogResponse`)
-- Modify: `src/index.ts` (export `ClaudeCliAdapter` nếu public API cần đồng bộ)
+- Modify: `src/config/env.ts` and `.env.example` (`CLAUDE_BIN`, `CLAUDE_MODEL`, `CLAUDE_EFFORT`, `CLAUDE_EXTRA_ARGS`, `WORKER_RUNTIME=codex|claude`, `REVIEWER_RUNTIME=agy|claude|codex`)
+- Modify: `src/adapters/types.ts` (add `WorkerRuntime`, `ReviewerRuntime` types)
+- Modify: `src/adapters/factory.ts` (instantiate `ClaudeCliAdapter` per `WORKER_RUNTIME` / `REVIEWER_RUNTIME`, keeping Dry-run 100% mock)
+- Modify: `src/server/modelCatalog.ts` (add `claude` section to `ModelCatalogResponse`)
+- Modify: `src/index.ts` (export `ClaudeCliAdapter` if public API requires alignment)
 - Test: `tests/adapters/cliAdapters.test.ts`, `tests/config/env.test.ts`
 
 **Interfaces:**
@@ -380,33 +380,33 @@ git commit -m "feat(epic): import markdown checklists into reviewable Epic draft
 
 - [x] **Step 1: Write the failing tests**
 
-- Trong `tests/adapters/cliAdapters.test.ts`:
-  - `ClaudeCliAdapter.execute` gọi `claude -p --output-format json --json-schema ...`, parse structured output hợp lệ, đóng stdin và chạy qua `runSubprocess`.
-  - Khi retry schema (`attempt > 0`) của `execute`, `ClaudeCliAdapter` ép read-only (truyền `--disallowedTools` chặn `Edit`, `Write`, `Bash`) để không sửa file lần hai.
-  - `ClaudeCliAdapter.review` luôn ép read-only (truyền `--disallowedTools` chặn `Edit`, `Write`, `Bash`) và tái sử dụng tiêu chí provable defects / mutation check từ Task 1.1.
-  - Timeout/abort chuyển đúng signal và throw lỗi rõ ràng.
-- Trong `tests/config/env.test.ts`:
-  - Mặc định `WORKER_RUNTIME=codex`, `REVIEWER_RUNTIME=agy`.
-  - `WORKER_RUNTIME=claude` / `REVIEWER_RUNTIME=claude` parse hợp lệ; giá trị lạ bị từ chối.
-  - Khi `dryRun: true`, `createAdapters` vẫn trả mock adapters kể cả khi cấu hình `WORKER_RUNTIME=claude`.
+- In `tests/adapters/cliAdapters.test.ts`:
+  - `ClaudeCliAdapter.execute` invokes `claude -p --output-format json --json-schema ...`, parses valid structured output, closes stdin, and runs through `runSubprocess`.
+  - On schema retry (`attempt > 0`) of `execute`, `ClaudeCliAdapter` enforces read-only mode (passes `--disallowedTools` blocking `Edit`, `Write`, `Bash`) so files are not edited a second time.
+  - `ClaudeCliAdapter.review` always enforces read-only mode (passes `--disallowedTools` blocking `Edit`, `Write`, `Bash`) and reuses the provable-defects / mutation-check criteria from Task 1.1.
+  - Timeout/abort forwards the signal properly and throws a clear error.
+- In `tests/config/env.test.ts`:
+  - Defaults are `WORKER_RUNTIME=codex`, `REVIEWER_RUNTIME=agy`.
+  - `WORKER_RUNTIME=claude` / `REVIEWER_RUNTIME=claude` parse validly; unknown values are rejected.
+  - When `dryRun: true`, `createAdapters` still returns mock adapters even when `WORKER_RUNTIME=claude` is configured.
 
 - [x] **Step 2: Run tests to verify they fail**
 
 Run: `npx vitest run tests/adapters/cliAdapters.test.ts --silent --reporter=dot`
-Expected: FAIL (`ClaudeCliAdapter` chưa tồn tại).
+Expected: FAIL (`ClaudeCliAdapter` does not exist yet).
 
 - [x] **Step 3: Implement `ClaudeCliAdapter` and wire runtime selection**
 
-- Tạo `src/adapters/claudeCliAdapter.ts` dùng `runWithSchemaRetry`, `withTempRunDir`, `runSubprocess` (`shell: false`, đóng `stdin`), unwrap envelope JSON từ `claude -p --output-format json`.
-- Bổ sung env vars trong `src/config/env.ts` và tài liệu hóa trong `.env.example`.
-- Cập nhật `src/adapters/factory.ts`, `src/adapters/types.ts`, `src/server/modelCatalog.ts`, `src/index.ts`.
-- Giữ nguyên đường dẫn mặc định (`codex` worker + `agy` reviewer) khi không đặt biến mới.
+- Create `src/adapters/claudeCliAdapter.ts` using `runWithSchemaRetry`, `withTempRunDir`, `runSubprocess` (`shell: false`, close `stdin`), and unwrapping the JSON envelope from `claude -p --output-format json`.
+- Add env vars in `src/config/env.ts` and document them in `.env.example`.
+- Update `src/adapters/factory.ts`, `src/adapters/types.ts`, `src/server/modelCatalog.ts`, and `src/index.ts`.
+- Keep the default path (`codex` worker + `agy` reviewer) when the new variables are unset.
 
 - [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run tests/adapters/cliAdapters.test.ts --silent --reporter=dot`
 Then run: `npx vitest run tests/config/env.test.ts --silent --reporter=dot`
-Expected: PASS cả hai file.
+Expected: PASS on both files.
 
 - [x] **Step 5: Commit**
 
@@ -417,23 +417,23 @@ git commit -m "feat(adapters): add ClaudeCliAdapter for cross-runtime worker and
 
 ---
 
-## Phase 4: Củng cố an toàn và kiểm thử hồi quy
+## Phase 4: Safety Hardening and Regression Testing
 
-- [x] **4.1. Resume task parked.** Dùng chung quy tắc của scheduler ngay trước khi resume. Trả 409 và giữ nguyên interrupt, trạng thái parked nếu hết slot hoặc có xung đột. Không lưu câu trả lời để tự phát lại.
-- [x] **4.2. Model theo runtime.** Đồng bộ factory, snapshot và preset UI. Ưu tiên override thủ công, sau đó preset phù hợp runtime và mặc định của runtime. Giữ cấu hình Codex Worker + AGY Reviewer hiện tại.
-- [x] **4.3. Checklist untrusted.** Gắn nhãn dữ liệu không tin cậy cho tiêu đề, chi tiết và tiêu chí. Giữ check dạng văn bản và phạm vi file do người dùng chọn.
-- [x] **4.4. Regression.** Kiểm tra park qua HTTP, restart SQLite, từ chối resume khi đầy, xung đột, routing đa runtime và checklist chứa chỉ dẫn giả. Dùng mock và DB tạm.
-- [x] **4.5. Handoff.** Đồng bộ checkbox và commit cũ, ghi rõ bằng chứng test, CI và phần còn chờ xác minh.
+- [x] **4.1. Resuming parked tasks.** Share the scheduler's rules right before resume. Return 409 and preserve the interrupt and parked status if slots are full or a conflict exists. Do not save answers for automatic replay.
+- [x] **4.2. Runtime-aware models.** Keep factory, snapshot, and UI presets in sync. Prefer manual overrides, then the runtime-appropriate preset, then runtime defaults. Preserve the current Codex Worker + AGY Reviewer configuration.
+- [x] **4.3. Untrusted checklists.** Label titles, details, and criteria as untrusted data. Keep checks as plain text and preserve user-selected file scope.
+- [x] **4.4. Regression.** Test HTTP park, SQLite restart, rejected resume when full, conflicts, multi-runtime routing, and checklists containing injected instructions. Use mocks and temporary DBs.
+- [x] **4.5. Handoff.** Sync checkboxes and prior commits, clearly noting test evidence, CI, and remaining unverified items.
 
-### Bằng chứng và giới hạn xác minh
+### Verification Evidence and Limits
 
-- Phase 1 đã commit trong `d94985f` và `2fe30c4`, Phase 2 trong `e200104`, Phase 3 trong `0100b63`. Một số task dùng chung commit. [CI của 0100b63](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52892486528) đã đạt trước Phase 4.
-- Phase 4 đã triển khai tại workspace. Claude dùng cấu hình Claude hoặc override thủ công. Codex Reviewer dùng preset Codex. Studio lưu override theo cặp runtime, giữ khóa cũ cho Codex Worker và AGY Reviewer.
-- Đã chạy `vitest run tests/server/server.test.ts -t 'isolated park|runtime defaults' --silent --reporter=dot` với 2 ca đạt và 18 ca ngoài bộ lọc. Kiểm tra park, restart, resume và snapshot routing bằng mock. Sau đó bổ sung điều kiện park cần có interrupt và tách cấu hình trình duyệt.
-- Còn chờ CI cho diff cuối cùng, gồm test scheduler, checklist, model tiers, build, lint, format và browser regression. Chưa chạy CLI model thật.
+- Phase 1 committed in `d94985f` and `2fe30c4`, Phase 2 in `e200104`, and Phase 3 in `0100b63`. Some tasks share commits. [CI for 0100b63](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52892486528) passed prior to Phase 4.
+- Phase 4 is implemented in the workspace. Claude uses Claude config or manual overrides. Codex Reviewer uses the Codex preset. Studio saves overrides per runtime pair while keeping legacy keys for Codex Worker and AGY Reviewer.
+- Ran `vitest run tests/server/server.test.ts -t 'isolated park|runtime defaults' --silent --reporter=dot` with 2 passing tests and 18 filtered out. Checked park, restart, resume, and snapshot routing with mocks. Subsequently added the requirement that parking needs an active interrupt and separated browser configuration.
+- Still awaiting CI for the final diff, covering scheduler, checklist, model tiers, build, lint, format, and browser regression. Real CLI models have not been run yet.
 
 ## Verification & Handoff
 
-- Sau mỗi PR/Phase: đọc lại `git diff` để kiểm tra tính đúng đắn, types, secrets, tương thích ngược checkpoint cũ và không lẫn thay đổi ngoài phạm vi.
-- **Không** chạy full test suite, typecheck, build hay browser suite toàn cục ở local (theo `AGENTS.md`); push nhánh và mở PR để `.github/workflows/ci.yml` xác nhận toàn bộ lint, format, typecheck, build, unit/integration tests và Chrome regression.
-- Ghi rõ danh sách file đã sửa, bằng chứng targeted test đã chạy, các check nhường cho CI, và rủi ro còn lại trong mô tả PR.
+- After each PR/Phase: review `git diff` for correctness, types, secrets, backward compatibility with old checkpoints, and absence of out-of-scope changes.
+- **Do not** run the full test suite, typecheck, build, or browser suite locally (per `AGENTS.md`); push the branch and open a PR so `.github/workflows/ci.yml` verifies all lint, format, typecheck, build, unit/integration tests, and Chrome regression.
+- Clearly list modified files, targeted test evidence run, checks deferred to CI, and remaining risks in the PR description.

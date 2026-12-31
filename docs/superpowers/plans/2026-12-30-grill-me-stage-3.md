@@ -1,20 +1,20 @@
-# Biên bản giai đoạn 3 · 30/12/2026
+# Stage 3 Report · 30/12/2026
 
-[CI đầu tiên](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52789265737) báo một lỗi hồi quy trong fixture kiểm tra ứng viên tích hợp qua CLI. Đã tách bộ kiểm tra mô phỏng ra khỏi đường chạy mặc định. CLI thật chờ xác nhận CI, không dùng cấu hình mock để bỏ qua cổng này.
+[First CI run](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52789265737) reported a regression in the fixture testing integration candidates via CLI. Separated the simulated test suite from the default execution path. The real CLI waits for CI confirmation and does not use mock configuration to bypass this gate.
 
-| Ca | Đối chiếu |
+| Case | Reconciliation |
 |---|---|
-| 3A | Off đi thẳng, Auto chỉ bỏ qua công việc rủi ro thấp có tiêu chí rõ, Always phỏng vấn. Kiểm tra cấu hình CLI và env. |
-| 3B | Sửa quyết định đầu, hỏi lại phần sau, chỉ chuyển bản hiệu lực vào prompt Planner. |
-| 3C | Không tính iter khi hỏi, cùng một iter cho hai bước Codex. Giữ hồi quy Retry +1 iter. |
-| 3D | Câu trùng, hết lượt, schema sai hoặc hủy không tự động triển khai. AC bắt buộc được ghép vào plan và kiểm tra trước khi ghi. |
-| 3E | REST nhận một trong hai yêu cầu đồng thời, trả 409 với bản cũ và 400 với dữ liệu giả. |
-| 3F | Ba sự kiện có nguồn qua cùng vai trò đọc, một câu thiếu bằng chứng chuyển cho người dùng. Lịch sử được truyền lại có cấu trúc. |
-| 3G | Repo tạm trên CI chứng minh lỗi assertion dự kiến rồi xanh với cùng file test. Chặn lỗi hạ tầng và bằng chứng sai hash. |
-| 3H | Kiểm tra đầu ra bước viết test, phát hiện thay đổi ngoài test hoặc sửa test trong bước code. Chờ bằng chứng CI gắn đúng cây Git và parent trước DONE. |
-| 3I | Kiểm tra phạm vi bằng Git, không thực thi lệnh trong cấu hình Verify hoặc gate ở luồng sản xuất. Hạn chế công cụ shell của worker. |
-| 3J | Chỉ kiểm tra một file đã thay đổi theo yêu cầu rõ ràng, runner cố định, tối đa 30 dòng, một lần thử lại có giải thích. Ghi nhận lượt trước khi khởi chạy. |
+| 3A | Off goes straight through, Auto only skips low-risk tasks with clear criteria, Always interviews. Verified CLI and env configuration. |
+| 3B | Edit the first decision, re-ask downstream questions, and pass only the effective revision into the Planner prompt. |
+| 3C | Asking does not consume an iter; both Codex steps share one iter. Preserved the Retry +1 iter regression. |
+| 3D | Duplicate questions, exhausted turns, invalid schema, or cancellation do not auto-implement. Mandatory ACs are merged into the plan and checked before writing. |
+| 3E | REST accepts one of two concurrent requests, returns 409 for stale versions, and 400 for spoofed payloads. |
+| 3F | Three sourced events through the same reader role; one question lacking evidence is handed to the user. History is resent structurally. |
+| 3G | Temporary repo on CI proves the expected assertion failure, then turns green with the same test file. Blocks infrastructure errors and mismatched evidence hashes. |
+| 3H | Checks test-writing step output, catches changes outside tests or test edits during the code step. Waits for CI evidence bound to the exact Git tree and parent before DONE. |
+| 3I | Checks scope via Git; does not execute commands in Verify configuration or gates on the production path. Restricts worker shell tools. |
+| 3J | Checks only one changed file on explicit request, fixed runner, max 30 lines, one explained retry. Records the attempt before launching. |
 
-Bằng chứng CI của task đích do người dùng xác nhận bằng URL và SHA. Server kiểm tra Git tree và parent, chưa xác minh tự động trạng thái job ở nhà cung cấp. Test thực thi trên GitHub dùng adapter giả và repo tạm, chưa gọi thêm AGY/Codex thật. Không chạy kiểm thử local.
+CI evidence for the target task is confirmed by the user with URL and SHA. The server validates the Git tree and parent, and does not yet automatically verify job status with the provider. Tests running on GitHub use fake adapters and temporary repos; no additional live AGY/Codex calls were made. No local tests were run.
 
-[CI lần hai](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52789680126) đạt 153/154 test, fixture CLI kiểm tra bằng chứng thủ công theo revision vẫn cần bộ kiểm tra riêng. Đã cung cấp fixture riêng và giữ nguyên các assertion. [CI 33d81de](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52789902772) đạt 5/5 job, 154/154 test và Studio Chrome. Đạt 3A–3J, chuyển sang giai đoạn 4.
+[Second CI run](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52789680126) passed 153/154 tests; the CLI fixture checking manual revision evidence still needed its own test suite. Provided a dedicated fixture and kept all assertions unchanged. [CI 33d81de](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52789902772) passed 5/5 jobs, 154/154 tests, and Studio Chrome. Passed 3A–3J; proceed to Stage 4.

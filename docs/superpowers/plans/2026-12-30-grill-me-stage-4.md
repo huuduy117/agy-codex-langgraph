@@ -1,17 +1,17 @@
-# Biên bản giai đoạn 4 · 30/12/2026
+# Stage 4 Report · 30/12/2026
 
-Chrome trong GitHub Actions dùng dữ liệu mô phỏng và DB tạm. Lần đầu ghi nhận timeout khi gửi task ngay sau khi hủy phỏng vấn. Đã xác minh hàng đợi tạm dừng đúng thiết kế, thêm bước Resume queue. Ảnh màn hình câu dài cho thấy cần đưa ô trả lời ra ngoài phần cuộn.
+Chrome in GitHub Actions uses simulated data and a temporary DB. The first run hit a timeout when submitting a task immediately after cancelling an interview. Verified the queue paused as designed and added a Resume queue step. Screenshots of long questions showed the answer input should be moved outside the scroll area.
 
-| Ca | Bằng chứng |
+| Case | Evidence |
 |---|---|
-| 4A | Chọn Auto và Always. Không gửi ngầm lựa chọn khuyến nghị. Nhập tự do và Ctrl+Enter. |
-| 4B | Sau câu 3 mở lại câu 1, cảnh báo mất hiệu lực trước xác nhận và tạo đặc tả mới. |
-| 4C | Giữ nháp qua chuyển task và phản hồi 409. Hai tab cùng cập nhật, gửi đúp không nhân quyết định. |
-| 4D | Kích thước 1366×768 và 1920×1080, mở rộng và thu gọn, canvas vẫn hiển thị Planner, nút gửi tiếp cận được. |
-| 4E | Thiếu skill, giới hạn câu hỏi, hủy và chuỗi HTML được hiển thị bằng text. |
-| 4F | Nguồn subagent và lịch sử phiên bản, dữ liệu RED/GREEN được hiển thị khi có bằng chứng. |
-| 4G | Snapshot bàn giao tổng hợp cho Chrome, URL và SHA, nút báo lỗi bị vô hiệu hóa khi thiếu log, chỉ bật sau khi có file và dòng cùng xác nhận. Không push từ UI. |
+| 4A | Select Auto and Always. Do not implicitly submit recommended choices. Free-text input and Ctrl+Enter. |
+| 4B | After question 3, reopen question 1, show invalidation warning before confirmation, and create a new specification. |
+| 4C | Preserve drafts across task switches and 409 responses. Two tabs updating concurrently and double-submit do not duplicate decisions. |
+| 4D | Viewports 1366×768 and 1920×1080, expanded and collapsed; canvas still shows Planner and the submit button remains accessible. |
+| 4E | Missing skill, question limit, cancellation, and HTML strings are rendered as plain text. |
+| 4F | Subagent sources and version history; RED/GREEN data is displayed when evidence exists. |
+| 4G | Synthetic handoff snapshot for Chrome, URL and SHA; report-failure button is disabled without logs and only enabled once file, line, and confirmation are provided. No push from UI. |
 
-Ảnh CI được lưu trong artifact studio-clarification trong 7 ngày. Kiểm thử HTTP 409 ở trình duyệt dùng phản hồi mô phỏng, ở API dùng hai yêu cầu thật. Không gọi thêm model.
+CI screenshots are stored in the studio-clarification artifact for 7 days. The browser HTTP 409 test uses a mocked response; the API test uses two real requests. No additional model calls were made.
 
-Đạt 4A–4G trên [CI 9f6d30b](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52791264613), 5/5 job. Đã nhận đủ ba ảnh question, specification, handoff và đối chiếu vị trí ô nhập sau lỗi 409. Chuyển giai đoạn 5.
+Passed 4A–4G on [CI 9f6d30b](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52791264613), 5/5 jobs. Received all three screenshots (question, specification, handoff) and verified input placement after a 409 error. Proceed to Stage 5.

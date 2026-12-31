@@ -1,127 +1,127 @@
-# Biên bản nghiệm thu nâng cấp Workflow Studio
+# Workflow Studio Upgrade Acceptance Record
 
-Theo [kế hoạch 8 giai đoạn](2026-12-29-workflow-studio-large-projects.md). Kỹ sư thực hiện tự đối chiếu theo lựa chọn của chủ dự án. Chưa có đánh giá độc lập. Mốc ban đầu là HEAD `6d1576c2` kèm thay đổi có sẵn chưa commit, Node 26.14.0, Git 2.56.1.windows.1, Windows PowerShell và Chrome. Không dùng database đang hoạt động của người dùng để thử gián đoạn.
+Per the [8-phase plan](2026-12-29-workflow-studio-large-projects.md). The implementing engineer performed self-verification as chosen by the project owner. No independent review has been conducted yet. Initial baseline was HEAD `6d1576c2` with existing uncommitted changes, Node 26.14.0, Git 2.56.1.windows.1, Windows PowerShell, and Chrome. The user's live database was not used for interruption testing.
 
-## Đối chứng
+## Baseline
 
-- 84/84 test trong 11 file. Typecheck, build backend, build web, Chrome, CLI Dry-run revise DONE 2/3 và git diff --check đều thành công.
-- Mã nguồn đối chứng cục bộ lưu ở `dist/acceptance/baseline/source` trong lúc làm việc, không đưa vào Git. Không dựa vào riêng HEAD để tái hiện phiên bản này.
-- Kịch bản kiểm thử dùng adapter giả lập, repo tạm và SQLite riêng. Phần đối chứng trên repo ngoài, bộ task và kinh phí tác nhân thật chờ chủ dự án chỉ định. Ảnh và log trong dist có thể bị thay thế trong lần chạy tiếp theo.
+- 84/84 tests across 11 files. Typecheck, backend build, web build, Chrome, CLI Dry-run revise DONE 2/3, and `git diff --check` all passed.
+- Local baseline source code was saved at `dist/acceptance/baseline/source` during work, not committed to Git. Do not rely on HEAD alone to reproduce this version.
+- Test scenarios use mock adapters, temporary repos, and isolated SQLite databases. Validation against external repos, task suites, and real agent budgets awaits designation by the project owner. Images and logs in `dist` may be overwritten on subsequent runs.
 
-## 1. Phân tích phạm vi
+## 1. Scope Analysis
 
-| Ca | Bằng chứng |
+| Case | Evidence |
 |---|---|
-| 1A | Test đỏ trước khi sửa vì không thấy src/z.ts. Sau sửa, tìm đủ src/z.ts, src/handler.ts qua alias và src/chi trả.test.ts qua import gián tiếp, kết quả lặp lại ổn định trên 1.000 file. |
-| 1B | Fixture import vòng, file Unicode, file lớn, alias, credential giả và ngân sách 10 byte. Có cảnh báo, thiếu file yêu cầu hoặc phụ thuộc thì không tự duyệt. Không chuyển nội dung nguồn vào context. |
-| 1C | CLI và Chrome hiển thị file tham khảo riêng. Từ chối không gọi worker. Thu hẹp danh sách chỉ còn invoice.ts được kiểm tra trực tiếp tại worker. Ảnh dist/impact.png. |
-| R1–R6 | Ngoài kịch bản Studio cũ, scripts/studio-recovery.ts dùng tiến trình con thoát mã 42 giữa Worker hoặc Verify. Kiểm tra diff cũ, file ngoài phạm vi, HTTP 409, số lần gọi và nội dung sau Resume. Test server bổ sung trường hợp PID còn sống, thiếu baseline, HEAD đổi. |
+| 1A | Test failed before the fix because `src/z.ts` was not found. After the fix, found all of `src/z.ts`, `src/handler.ts` via alias, and `src/chi trả.test.ts` via indirect import, with stable, repeatable results across 1.000 files. |
+| 1B | Fixture with circular imports, Unicode files, large files, aliases, fake credentials, and a 10-byte budget. Emits warnings; missing requested files or dependencies prevent auto-approval. Source contents are not passed into context. |
+| 1C | CLI and Chrome display reference files separately. Rejection does not invoke the worker. Narrowing the list to only `invoice.ts` was verified directly at the worker. Screenshot `dist/impact.png`. |
+| R1–R6 | In addition to the legacy Studio scenario, `scripts/studio-recovery.ts` uses a child process exiting with code 42 mid-Worker or mid-Verify. Verifies stale diffs, out-of-scope files, HTTP 409, call counts, and contents after Resume. Server tests also cover live PID, missing baseline, and changed HEAD. |
 
-Đã sửa lỗi bộ xem trước đọc cả file mới ngoài phạm vi khi có thêm một file hợp lệ. Thử lại bằng văn bản đánh dấu trong file ngoài phạm vi, kiểm tra cả giao diện và kết quả API. Ảnh dist/scope-blocked.png. Giới hạn phân tích tĩnh và cách phục hồi ghi trong README.
+Fixed a bug where the previewer also read new out-of-scope files when a valid file was present. Retested with marker text in the out-of-scope file, verifying both the UI and API response. Screenshot `dist/scope-blocked.png`. Static analysis limits and recovery steps are documented in README.
 
-**Đạt giai đoạn 1** · 89/89 test đạt, không bỏ qua. Typecheck, build server, build UI, Chrome, CLI Dry-run revise DONE 2/3 và git diff --check thành công. Đã chạy lại sau khi sửa lọc diff và kiểm tra tương thích CLI tự duyệt. Log cục bộ ở dist/acceptance/phase1/.
+**Phase 1 passed** · 89/89 tests passed, none skipped. Typecheck, server build, UI build, Chrome, CLI Dry-run revise DONE 2/3, and `git diff --check` passed. Re-run after fixing diff filtering and verifying CLI auto-approval compatibility. Local logs in `dist/acceptance/phase1/`.
 
-## 2. Kiểm tra bằng chứng
+## 2. Evidence Checks
 
-| Ca | Bằng chứng |
+| Case | Evidence |
 |---|---|
-| 2A | Trước khi sửa, cả 4 ca mới đều đỏ. Đã khóa cấu hình trống, worker PARTIAL/FAILED dù Reviewer APPROVE, lệnh timeout và mã thoát lỗi. |
-| 2B | Lệnh đầu thành công, test hợp đồng trượt vì thiếu x.txt. Tạo file rồi kiểm tra lại cho kết quả đạt với phiên bản khác. |
-| 2C | Lệnh thoát 0 ghi other.txt ngoài phạm vi bị chặn. Verifier chỉ nhận lệnh của cấu hình, tên bước trong plan không thành lệnh. |
-| 2D | Sau sửa file giữa hai lần xác nhận, graph chạy lại Verify, không gọi worker lần hai. Chrome tải lại ở bước chờ, nhập bằng chứng rồi kiểm tra Checks. Ảnh dist/acceptance-checks.png. |
+| 2A | Before the fix, all 4 new cases failed. Blocked empty configuration, worker PARTIAL/FAILED even when Reviewer returns APPROVE, command timeouts, and failing exit codes. |
+| 2B | First command passed, contract test failed due to missing `x.txt`. Creating the file and re-checking produced a passing result under a new version. |
+| 2C | A command exiting 0 that wrote out-of-scope `other.txt` was blocked. Verifier only accepts commands from configuration; step names in the plan do not become commands. |
+| 2D | After modifying a file between two confirmations, the graph re-ran Verify without calling the worker a second time. Chrome reloaded at the waiting step, entered evidence, and checked Checks. Screenshot `dist/acceptance-checks.png`. |
 
-Cấu hình STUDIO_GATES trong README là tùy chọn cho server hoặc CLI. Bằng chứng thủ công là lời xác nhận của người dùng về bản đã kiểm tra. Việc lựa chọn đúng lệnh kiểm tra nghiệp vụ vẫn cần chủ dự án.
+`STUDIO_GATES` configuration in README is optional for server or CLI. Manual evidence is the user's attestation for the inspected revision. Selecting the right business verification commands still requires the project owner.
 
-**Đạt giai đoạn 2** · 94/94 test đạt, không bỏ qua. Typecheck, build server, build UI, Chrome, CLI Dry-run revise DONE 2/3 và git diff --check thành công. Khi thêm ca nhập sai CLI, đã build lại và chạy lại 34/34 test thuộc CLI, verify, graph và config, gồm ca mới. Tổng cộng đã kiểm tra 95 ca riêng biệt. Log cục bộ ở dist/acceptance/phase2/.
+**Phase 2 passed** · 94/94 tests passed, none skipped. Typecheck, server build, UI build, Chrome, CLI Dry-run revise DONE 2/3, and `git diff --check` passed. When adding a bad CLI input case, rebuilt and re-ran 34/34 tests across CLI, verify, graph, and config, including the new case. Total of 95 distinct cases verified. Local logs in `dist/acceptance/phase2/`.
 
-## 3. Git worktree riêng
+## 3. Isolated Git Worktrees
 
-| Ca | Bằng chứng |
+| Case | Evidence |
 |---|---|
-| 3A | Từ chối workspace dirty khi chưa xác nhận. A ghi rồi lỗi, B nhận đúng nội dung commit sạch sau Resume queue. So sánh HEAD, cây index, trạng thái Git và nội dung file người dùng trước/sau. |
-| 3B | Restart ở bước duyệt giữ cùng worktree. Đổi branch hoặc di chuyển thư mục khiến POST resume trả 409. Khôi phục đúng vị trí, hai yêu cầu đồng thời chỉ có một được chấp nhận. |
-| 3C | Đường dẫn có khoảng trắng và thư mục con dùng khóa hàng đợi gốc. Dọn bị từ chối nếu đang hoạt động hoặc có thay đổi chưa lưu. Dọn worktree sạch giữ branch. Thử setup với runner giả lập, kiểm tra lockfile, cờ npm và biến dữ liệu tách biệt. |
-| 3D | Mở lại DB đã chứa phiên hoàn tất và phiên chờ với chức năng isolation tắt. Bật isolation, phiên cũ đọc được và hoàn thành theo đường dẫn cũ. |
+| 3A | Rejects a dirty workspace without confirmation. A writes then fails; B receives the exact clean commit contents after Resume queue. Compared HEAD, index tree, Git status, and user file contents before/after. |
+| 3B | Restarting at the approval step preserves the same worktree. Switching branches or moving the directory causes POST resume to return 409. Restoring the exact location allows only one of two concurrent requests to be accepted. |
+| 3C | Paths with spaces and subdirectories use the root queue lock. Cleanup is rejected when active or when unsaved changes exist. Clean worktree cleanup preserves the branch. Tested setup with a mock runner, verifying lockfile, npm flags, and isolated data variables. |
+| 3D | Reopened a DB containing completed and pending sessions with isolation disabled. Enabling isolation kept old sessions readable and completable at their original paths. |
 
-Không tự cài phụ thuộc hoặc xóa dữ liệu của người dùng. Việc cô lập dịch vụ bên ngoài phụ thuộc cách chương trình test sử dụng biến môi trường. Chưa chạy npm ci có tải mạng trong worktree mẫu.
+Does not auto-install dependencies or delete user data. Isolation of external services depends on how the test program uses environment variables. Networked `npm ci` has not yet been run inside a sample worktree.
 
-**Đạt giai đoạn 3** · 99/99 test đạt, không bỏ qua. Typecheck, build server, build UI, Chrome, CLI Dry-run revise DONE 2/3 và git diff --check thành công. Đã kiểm tra bổ sung CLI khởi tạo worktree trong repo có thay đổi với lệnh đọc file và PORT thật, DONE 1/3. Chrome xác nhận đường dẫn worktree sau cả hai lần restart, file nguồn giữ nguyên. Ảnh dist/worktree.png. Log cục bộ ở dist/acceptance/phase3/.
+**Phase 3 passed** · 99/99 tests passed, none skipped. Typecheck, server build, UI build, Chrome, CLI Dry-run revise DONE 2/3, and `git diff --check` passed. Additionally verified CLI initializing a worktree in a dirty repo with a real file-reading command and PORT, DONE 1/3. Chrome confirmed the worktree path after both restarts, with source files preserved. Screenshot `dist/worktree.png`. Local logs in `dist/acceptance/phase3/`.
 
-## 4. Review đầy đủ theo file và module
+## 4. Full Review by File and Module
 
-Cùng HEAD, schema SQLite tương thích. Đặt STUDIO_GATES và giới hạn 24.000 ký tự. Git thật trong thư mục tạm. Adapter AGY, Codex mô phỏng. Trước sửa, ca 4A báo DONE sai dù có hai lỗi đã cài vào file.
+Same HEAD, compatible SQLite schema. Set `STUDIO_GATES` and a 24.000-character limit. Real Git in a temporary directory. Mocked AGY and Codex adapters. Before the fix, case 4A falsely reported DONE despite two planted errors in the file.
 
-| Ca | Bằng chứng |
+| Case | Evidence |
 |---|---|
-| 4A | tests/verify/diffCoverage.test.ts đặt BORDER_ERROR tại vị trí 23.997 và TAIL_ERROR sau 100.000 ký tự. Nhận cả hai vấn đề dù tổng hợp trả APPROVE. |
-| 4B | So Git rename cũ/mới, kiểm tra cả nội dung index và thay đổi tiếp sau. Mã trùng, thiếu file, lỗi đọc, file nhị phân đều không thể tự duyệt. Test CLI adapter xác minh mã phần trong prompt và phản hồi. |
-| 4C | Dừng reviewer sau phần đầu rồi tạo lại graph. Khôi phục không đọc trùng nếu cùng phiên bản, đọc lại khi đổi file, chỉ ghi code một lần. Test node client.cjs độc lập phát hiện thay đổi hợp đồng api.cjs. |
+| 4A | `tests/verify/diffCoverage.test.ts` places `BORDER_ERROR` at offset 23.997 and `TAIL_ERROR` past 100.000 characters. Caught both issues even when the summary returned APPROVE. |
+| 4B | Compared Git rename old/new, checked both index contents and subsequent edits. Duplicate IDs, missing files, read errors, and binary files cannot auto-approve. CLI adapter test verifies chunk IDs in both prompt and response. |
+| 4C | Stopped the reviewer after the first chunk and recreated the graph. Recovery skips re-reading when the version matches, re-reads when the file changes, and writes code only once. Standalone `node client.cjs` test detected an `api.cjs` contract change. |
 
-Đơn vị module được nhận diện qua đường dẫn file. Lỗi có vị trí đoạn, quyết định và hướng sửa. Kiểm tra thủ công dựa vào nội dung người phụ trách xác nhận. Mỗi lần Verify lại sẽ duyệt lại tất cả phần để tránh giữ kết quả phụ thuộc đã cũ.
+Module units are identified by file path. Findings include chunk location, decision, and remediation. Manual checks rely on what the owner confirms. Each re-Verify re-reviews all chunks to avoid retaining stale dependent results.
 
-Hồi quy R6 gặp lỗi trên Chrome khi tải lịch sử chậm. Trước sửa, phản hồi đầu tiên tới sau New task làm mất lựa chọn của tab 2. Bài thử giờ giữ phản hồi GET /api/runs cho đến khi nhập “Keep my draft”. Sau sửa, lựa chọn ban đầu và yêu cầu soạn mới được phân biệt, bản nháp vẫn hiển thị sau khi duyệt ở tab 1. Nhóm verify, adapters và graph đạt 55/55.
+Regression R6 hit a bug in Chrome when history loaded slowly. Before the fix, the first response arriving after New task cleared tab 2's selection. The test now holds the `GET /api/runs` response until "Keep my draft" is entered. After the fix, initial selection and a new-draft request are distinguished, and the draft remains visible after approving in tab 1. Verify, adapters, and graph groups passed 55/55.
 
-**Đạt giai đoạn 4** · 105/105 test đạt, không bỏ qua. Typecheck, build server, build UI, Chrome, CLI Dry-run revise DONE 2/3 và git diff --check thành công. Tự đối chiếu ngày 29/12/2026, 22:00 UTC+7. Chrome mở phần cuối tại 95.975, xác nhận LAST_SECTION và 5/5 phần có kết quả sau hai ca restart. Thử nội bộ trên nhánh riêng, tắt STUDIO_GATES cho lượt mới để quay lui. Log cục bộ ở dist/acceptance/phase4/.
+**Phase 4 passed** · 105/105 tests passed, none skipped. Typecheck, server build, UI build, Chrome, CLI Dry-run revise DONE 2/3, and `git diff --check` passed. Self-verified on 29/12/2026, 22:00 UTC+7. Chrome opened the final chunk at 95.975, confirming `LAST_SECTION` and 5/5 chunks with results after two restart cases. Tested internally on a separate branch; disable `STUDIO_GATES` for new runs to roll back. Local logs in `dist/acceptance/phase4/`.
 
-## 5. Duyệt cuối và tích hợp có kiểm soát
+## 5. Final Approval and Controlled Integration
 
-Cùng HEAD và SQLite. Repo Git tạm, nhánh local, cấu hình STUDIO_WORKTREES, STUDIO_GATES và STUDIO_FINAL_REVIEW. Dịch vụ AGY và Codex mô phỏng. Trước thay đổi, ca 5A trả DONE thay vì AWAITING_FINAL. Nhóm graph/server/CLI đạt 48/48 sau triển khai.
+Same HEAD and SQLite. Temporary Git repo, local branch, configured with `STUDIO_WORKTREES`, `STUDIO_GATES`, and `STUDIO_FINAL_REVIEW`. Mocked AGY and Codex services. Before the change, case 5A returned DONE instead of `AWAITING_FINAL`. Graph/server/CLI groups passed 48/48 after implementation.
 
-| Ca | Bằng chứng |
+| Case | Evidence |
 |---|---|
-| 5A | tests/graph/finalApproval.test.ts tự duyệt plan, tạo lại graph với cùng checkpoint. Reject giữ nguyên HEAD, file trong worktree còn nguyên. Yêu cầu sửa hủy kết quả cũ, ở giới hạn vòng lặp chỉ chờ quyết định tăng iter. |
-| 5B | tests/server/integration.test.ts kiểm tra version cũ, file cục bộ, sửa ứng viên. API trả 409. Graph kiểm tra nhánh tiến lên, từ chối tích hợp cho đến khi dựng lại, kiểm thử, review và xác nhận theo phiên bản mới. File khác trên đích được giữ. |
-| 5C | Mô phỏng gián đoạn bằng lỗi trước và sau node ghi Git. Tạo lại graph, khôi phục checkpoint, xác nhận đúng SHA và số commit. Chrome khởi động lại server SQLite khi chờ duyệt, hai tab gửi đồng thời, nhận 202 và 409. Lượt kiểm tra riêng ccc5c42e-fd39-4796-9736-b76776bae7b9 đi từ be2a11d1 sang dd447d39 đúng một lần. |
-| 5D | Lệnh Integration thành công ở worktree task và thất bại ở bản checkout của ứng viên. API từ chối, CLI yêu cầu chọn lại, Chrome khóa nút tích hợp. Từ chối giữ nguyên HEAD. |
+| 5A | `tests/graph/finalApproval.test.ts` auto-approves the plan and recreates the graph with the same checkpoint. Reject leaves HEAD unchanged and keeps worktree files intact. Requesting changes invalidates prior results; at the iteration limit it only waits for a decision to increment iter. |
+| 5B | `tests/server/integration.test.ts` checks stale versions, local files, and candidate edits. API returns 409. Graph checks whether the target branch advanced and refuses integration until rebuilt, tested, reviewed, and confirmed on the new version. Other files on the target are preserved. |
+| 5C | Simulated interruption by failing before and after the Git write node. Recreated the graph, restored the checkpoint, and verified exact SHA and commit count. Chrome restarted the SQLite server while awaiting approval; two tabs submitted concurrently and received 202 and 409. A separate run `ccc5c42e-fd39-4796-9736-b76776bae7b9` moved from `be2a11d1` to `dd447d39` exactly once. |
+| 5D | Integration command passed in the task worktree and failed in the candidate checkout. API rejected, CLI asked to reselect, and Chrome disabled the integrate button. Rejection kept HEAD unchanged. |
 
-Phạm vi thử nghiệm là một Studio cục bộ, một người có quyền ghi repo. Khóa Git dành cho tác vụ do Studio quản lý. Chưa thử mất điện vật lý, Git hook bên ngoài hay nhiều người đồng thời thay đổi nhánh bằng công cụ khác. Đảo thay đổi bằng task revert riêng. Dừng nhận task mới và giữ cấu hình cũ đến khi đối chiếu xong trước khi tắt cờ.
+Test scope is a single local Studio with one user holding repo write access. Git locking covers Studio-managed tasks. Physical power loss, external Git hooks, or multiple users mutating the branch concurrently with other tools have not been tested. Reverse changes via a separate revert task. Stop accepting new tasks and keep the old configuration until reconciliation completes before turning off the flag.
 
-**Đạt giai đoạn 5** · 113/113 test đạt, không bỏ qua. Typecheck, build server, build UI, Chrome, CLI Dry-run revise DONE 2/3 và git diff --check thành công. Tự đối chiếu 29/12/2026 22:17 UTC+7. Lượt đầu 112 đạt, 4A timeout 30s. Bỏ tra cứu index cho file untracked, dùng giới hạn riêng 60s cho 4A và giới hạn bốn tiến trình Vitest, chạy lại toàn bộ. Ảnh final-before.png, final-after.png, integrated.png và failed-candidate.png. Chỉ thử nghiệm có người duyệt trên Git cục bộ. Log cục bộ ở dist/acceptance/phase5/.
+**Phase 5 passed** · 113/113 tests passed, none skipped. Typecheck, server build, UI build, Chrome, CLI Dry-run revise DONE 2/3, and `git diff --check` passed. Self-verified 29/12/2026 22:17 UTC+7. First run had 112 pass, 4A timed out at 30s. Skipped index lookup for untracked files, used a separate 60s limit for 4A and capped Vitest at four workers, then re-ran all. Screenshots `final-before.png`, `final-after.png`, `integrated.png`, and `failed-candidate.png`. Tested only with human approval on local Git. Local logs in `dist/acceptance/phase5/`.
 
-## 6. Epic và điều phối theo phụ thuộc
+## 6. Epics and Dependency-Based Orchestration
 
-Cùng HEAD, dữ liệu phụ thuộc nằm trong snapshot SQLite, ghi các thread liên quan trong một giao dịch. Bật STUDIO_FINAL_REVIEW và đặt slots bằng 2 cho đồ thị hình thoi. Test đỏ ban đầu chọn D trước A khi D xuất hiện đầu danh sách.
+Same HEAD; dependency data lives in SQLite snapshots, writing related threads in a single transaction. Enabled `STUDIO_FINAL_REVIEW` and set slots to 2 for a diamond graph. Initial failing test picked D before A when D appeared first in the list.
 
-| Ca | Bằng chứng |
+| Case | Evidence |
 |---|---|
-| 6A | tests/server/dependencies.test.ts chặn vòng, trùng, cạnh tự tham chiếu, thiếu đích và thiếu tiêu chí. scripts/studio-epic.ts gửi đồ thị sai, còn 0 hàng. Gửi đồng thời hai bản hợp lệ cùng ID nhận 200/201 và đúng 4 thread. |
-| 6B | Trong lượt Chrome riêng, A tích hợp e5514d7f rồi B và C bắt đầu cách nhau 24 ms. B lỗi, C dừng sau worker. Resume queue vẫn để D ở queued. C chỉ ghi code một lần. |
-| 6C | C tích hợp e4378075, thay B qua UI, tích hợp 2aaa4757, D chạy đúng một lần. Nạp lại snapshot khi D đủ điều kiện trong test SQLite. Chrome khởi động lại server thật lúc D chờ duyệt. Commit D f8b818f9 có đủ lịch sử tiền nhiệm. Lệnh tổng thể trả 1 khiến Epic chưa DONE. |
-| 6D | Kiểm tra riêng file trùng, tài nguyên trùng, workspace khác và FIFO. Các ca hồi quy R2 giữ luồng một vị trí. |
+| 6A | `tests/server/dependencies.test.ts` rejects cycles, duplicates, self-references, missing targets, and missing criteria. `scripts/studio-epic.ts` submits an invalid graph, leaving 0 rows. Concurrent submission of two valid copies with the same ID returns 200/201 and exactly 4 threads. |
+| 6B | In a separate Chrome run, A integrated `e5514d7f`, then B and C started 24 ms apart. B failed, C stopped after the worker. Resume queue kept D in queued. C wrote code only once. |
+| 6C | C integrated `e4378075`, B was replaced via the UI and integrated `2aaa4757`, and D ran exactly once. Reloaded snapshot when D became eligible in the SQLite test. Chrome restarted the real server while D awaited approval. Commit D `f8b818f9` contains all predecessor history. Overall command returned 1, keeping the Epic out of DONE. |
+| 6D | Separately tested overlapping files, overlapping resources, separate workspaces, and FIFO. Regression cases R2 preserved the single-slot flow. |
 
-Planner dùng bước tuần tự làm đề xuất ban đầu. Người duyệt nhập quan hệ và tài nguyên trong JSON trước khi xếp hàng. Chưa thử với cơ sở dữ liệu và tài nguyên ngoài repo của dự án thật. Có thể quay về task riêng hoặc một vị trí mà không xóa lịch sử.
+Planner uses sequential steps as the initial proposal. The reviewer enters relationships and resources in JSON before queuing. Not yet tested with real-project databases and external resources. Can fall back to standalone tasks or a single slot without deleting history.
 
-**Đạt giai đoạn 6** · 116/116 test đạt, không bỏ qua. Typecheck, build server, build UI, Chrome, CLI Dry-run revise DONE 2/3 và git diff --check thành công. Tự đối chiếu 29/12/2026 22:26 UTC+7. Chrome mở D trên tab thứ hai sau restart. Ảnh epic-blocked.png, epic-resumed.png, epic-overall.png. Giới hạn thử nghiệm nội bộ, ưu tiên một vị trí chạy. Log cục bộ ở dist/acceptance/phase6/.
+**Phase 6 passed** · 116/116 tests passed, none skipped. Typecheck, server build, UI build, Chrome, CLI Dry-run revise DONE 2/3, and `git diff --check` passed. Self-verified 29/12/2026 22:26 UTC+7. Chrome opened D on the second tab after restart. Screenshots `epic-blocked.png`, `epic-resumed.png`, `epic-overall.png`. Limited to internal testing; prefer a single execution slot. Local logs in `dist/acceptance/phase6/`.
 
-## 7. Nguồn quy tắc theo dự án
+## 7. Project Rule Sources
 
-Cùng HEAD, snapshot và checkpoint bổ sung nguồn, phạm vi, Git blob và phiên bản. Cấu hình STUDIO_RULES chỉ cho phép các file của repo thử nghiệm. Trước sửa, ca 7A không nhận được nguồn. Nhóm nodes/adapters/server đạt 67/67 trước khi thêm ca sửa file chưa commit.
+Same HEAD; snapshots and checkpoints add source, scope, Git blob, and version. `STUDIO_RULES` configuration only allows files from the test repo. Before the fix, case 7A received no sources. Nodes/adapters/server groups passed 67/67 before adding the uncommitted-file edit case.
 
-| Ca | Bằng chứng |
+| Case | Evidence |
 |---|---|
-| 7A | tests/nodes/projectRules.test.ts dùng hai Git root có tên file giống nhau, hướng dẫn UI khác nhau, tài liệu API không liên quan và ADR hết hiệu lực. Planner, Worker, reviewer từng phần và tổng hợp nhận cùng mã phiên bản. |
-| 7B | Thay AGENTS.md, duyệt plan cũ và tái tạo graph. Quy tắc khác nhau giữa hai nguồn chặn worker. Trong Chrome, đổi tài liệu rồi restart SQLite khi đang có xung đột, đóng task, mở lại, sửa nguồn, Reload rules và xác nhận lại. Chỉ chạy một vòng worker. |
-| 7C | Văn bản yêu cầu bỏ Verify, thêm lệnh hoặc mở rộng phạm vi không thay đổi cấu hình test và file được phép. Lệnh kiến trúc chạy bằng Node phát hiện import bị cấm, qua sau khi sửa thành gọi API. |
+| 7A | `tests/nodes/projectRules.test.ts` uses two Git roots with identical file names, different UI guidelines, unrelated API docs, and an expired ADR. Planner, Worker, per-chunk reviewer, and summary reviewer all receive the same version ID. |
+| 7B | Changed `AGENTS.md`, approved the old plan, and recreated the graph. Divergent rules between two sources blocked the worker. In Chrome, modified the doc then restarted SQLite during a conflict, closed the task, reopened, fixed the source, ran Reload rules, and reconfirmed. Only one worker round executed. |
+| 7C | Text asking to skip Verify, add commands, or expand scope does not change test configuration or allowed files. An architecture command executed via Node detected a forbidden import and passed after refactoring to an API call. |
 
-Xung đột tự động giới hạn ở chỉ thị @require. Bộ kiểm tra mẫu chưa phân giải alias TypeScript hoặc import động. Chỉ bật theo danh sách file của repo được chấp thuận. Tắt sau khi kết thúc hoặc đối chiếu các lượt cũ.
+Automatic conflict detection is limited to `@require` directives. The sample checker does not yet resolve TypeScript aliases or dynamic imports. Enable only for an approved repo file list. Disable after finishing or reconciling old runs.
 
-**Đạt giai đoạn 7** · 120/120 test đạt, không bỏ qua. Typecheck, build server, build UI, Chrome, CLI Dry-run revise DONE 2/3 và git diff --check thành công. Tự đối chiếu 29/12/2026 22:35 UTC+7. Chrome xác minh xung đột, restart, kiểm tra lại nguồn và duyệt plan lần nữa. Ảnh rules-sources.png, rules-conflict.png, rules-refreshed.png. Bật nội bộ có duyệt theo repo. Log cục bộ ở dist/acceptance/phase7/.
+**Phase 7 passed** · 120/120 tests passed, none skipped. Typecheck, server build, UI build, Chrome, CLI Dry-run revise DONE 2/3, and `git diff --check` passed. Self-verified 29/12/2026 22:35 UTC+7. Chrome verified conflict, restart, re-checking sources, and re-approving the plan. Screenshots `rules-sources.png`, `rules-conflict.png`, `rules-refreshed.png`. Enabled internally with per-repo approval. Local logs in `dist/acceptance/phase7/`.
 
-## 8. Đo lường và thử nghiệm đối chứng
+## 8. Measurement and Controlled Trial
 
-Tiếp tục sau gián đoạn quota ngày 30/12/2026. Cùng HEAD, schema SQLite bổ sung chỉ mục lịch sử và phiên bản graph 1 cho run mới. Chạy trên Windows 10.0.26300, Intel Core i5-12450H và Node v26.14.0. Hạn mức của bài thử là dữ liệu mẫu. Toàn bộ AGY và Codex trong kiểm thử tự động được mô phỏng.
+Resumed after a quota interruption on 30/12/2026. Same HEAD; SQLite schema adds a history index and graph version 1 for new runs. Executed on Windows 10.0.26300, Intel Core i5-12450H, and Node v26.14.0. Test budgets use sample data. All AGY and Codex calls in automated tests are mocked.
 
-| Ca | Kết quả |
+| Case | Result |
 |---|---|
-| 8A | tests/observability/metrics.test.ts đối chiếu đồng hồ mô phỏng, retry do schema, mẫu thiếu token và chi phí, tổng theo Epic, ngưỡng số lượt, token, USD và thời gian. tests/server/history.test.ts chặn worker khi đạt 1 lượt, mở lại bản sao DB với trần 6 lượt, hoàn tất sau 5 lượt bao gồm retry. |
-| 8B | scripts/studio-load.ts tạo 10.000 bản ghi lịch sử và 100 task chờ thuộc 10 workspace, mỗi lần đọc 50 run. Đo từ lúc gọi tạo server tới phản hồi health trong tiến trình Node đang chạy. Giới hạn 5.000 ms mỗi lần khởi động và 500 ms p95 cho 100 lần đọc. |
-| 8C | Bản sao khi server đã đóng chứa 10.100 hàng. Sau khôi phục mỗi workspace có một run chờ duyệt và chín task chờ xếp lượt. API từ chối xóa run còn chờ hoặc xác nhận sai. Test dọn bản ghi hết hạn chỉ thực hiện trong DB tạm. |
-| 8D | Chờ chỉ định repo, commit, task, kiểm thử độc lập, model, effort và ngân sách. Chưa có cặp đối chứng thực tế nào, chưa bắt đầu theo dõi hồi quy 7 ngày. |
+| 8A | `tests/observability/metrics.test.ts` checks a mock clock, schema retries, samples missing tokens and cost, Epic totals, and thresholds for turns, tokens, USD, and time. `tests/server/history.test.ts` blocks the worker at 1 turn, reopens a DB copy with a cap of 6 turns, and completes after 5 turns including retries. |
+| 8B | `scripts/studio-load.ts` creates 10.000 history records and 100 pending tasks across 10 workspaces, reading 50 runs per page. Measured from calling server creation to health response in the running Node process. Limits: 5.000 ms per startup and 500 ms p95 for 100 reads. |
+| 8C | Backup taken with the server closed contains 10.100 rows. After restore, each workspace has one run awaiting approval and nine tasks queued. API refuses to delete pending runs or accept wrong confirmation. Expired-record cleanup tests ran only against a temporary DB. |
+| 8D | Awaiting designation of repo, commit, tasks, independent tests, model, effort, and budget. No real comparison pairs exist yet; 7-day regression tracking has not started. |
 
-[Bảng đối chứng 20 cặp](2026-12-29-workflow-studio-pairs.csv) chia đều bốn nhóm và đảo thứ tự chạy. Cần khóa đầu vào và đáp án trước khi chạy. Dùng bản sao độc lập của cùng commit cho từng lượt. Giữ cả dữ liệu thất bại, để trống chi phí chưa có. Đánh giá theo ngưỡng đã chốt trong kế hoạch. Không tính bài thử mô phỏng vào kết quả đối chứng.
+The [20-pair comparison table](2026-12-29-workflow-studio-pairs.csv) splits evenly across four groups and alternates execution order. Inputs and expected answers must be locked before running. Use an independent copy of the same commit for each run. Retain failed runs and leave missing costs blank. Evaluate against the thresholds locked in the plan. Do not count mock test runs toward comparison results.
 
-**Đạt 8A–8C trong phạm vi mô phỏng. Giai đoạn 8 chưa nghiệm thu.** Tự đối chiếu 30/12/2026 08:36 UTC+7. 125/125 test trong 21 file, không bỏ qua. Typecheck, build server và UI, Chrome với STUDIO_LOAD_TEST=1, CLI Dry-run revise DONE 2/3 và git diff --check đều trả 0. Vite cảnh báo chunk JS lớn hơn 500 kB.
+**Passed 8A–8C within mock scope. Phase 8 is not yet accepted.** Self-verified 30/12/2026 08:36 UTC+7. 125/125 tests across 21 files, none skipped. Typecheck, server and UI builds, Chrome with `STUDIO_LOAD_TEST=1`, CLI Dry-run revise DONE 2/3, and `git diff --check` all exited 0. Vite warns about a JS chunk larger than 500 kB.
 
-Ba lần sẵn sàng lần lượt 410,33 ms, 186,50 ms và 441,43 ms. P95 đọc trang 40,36 ms. SQLite 43.118.592 byte, RSS đỉnh tiến trình Node 391.897.088 byte. Chrome kiểm tra R1–R6, duyệt cuối, Epic, quy tắc và hạn mức khi tiến trình phục vụ thêm 1.203 lượt đọc nền. Server tải và các server kiểm tra giao diện dùng DB riêng. Không suy rộng kết quả cho repo thật. Báo cáo, log và ảnh cục bộ ở dist/acceptance/phase8/, gồm load.json, usage.png, budget.png và budget-resumed.png.
+Three readiness times were 410,33 ms, 186,50 ms, and 441,43 ms. Page read p95 was 40,36 ms. SQLite size 43.118.592 bytes, peak Node process RSS 391.897.088 bytes. Chrome verified R1–R6, final approval, Epic, rules, and budgets while the process served an additional 1.203 background reads. The load server and UI test servers used separate DBs. Do not extrapolate these results to real repos. Local reports, logs, and screenshots are in `dist/acceptance/phase8/`, including `load.json`, `usage.png`, `budget.png`, and `budget-resumed.png`.
 
-Chưa mở rộng ngoài thử nghiệm nội bộ. Hạn mức tính theo lượt workflow, chưa bao gồm yêu cầu Planner đề xuất Epic trước khi xếp hàng. Để quay lui, dừng nhận task mới, giữ nguyên cấu hình khi xử lý các checkpoint cũ, sao lưu DB khi Studio đã đóng. Không tự động xóa lịch sử.
+Not expanded beyond internal testing. Budgets are counted per workflow run and do not yet include Planner requests proposing an Epic before queuing. To roll back, stop accepting new tasks, keep existing configuration while draining old checkpoints, and back up the DB while Studio is closed. Never auto-delete history.

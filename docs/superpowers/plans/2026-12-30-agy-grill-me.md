@@ -1,255 +1,254 @@
-# Tích hợp /grill-me vào AGY Planner trong Workflow Studio
+# Integrating /grill-me into AGY Planner in Workflow Studio
 
-Kế hoạch ngày 30/12/2026 · Chưa triển khai · Áp dụng cho Studio, CLI, task đơn và Epic.
+Plan dated 30/12/2026 · Not yet implemented · Applies to Studio, CLI, single tasks, and Epics.
 
-## Mục tiêu và quyết định thiết kế
+## Goal and Design Decisions
 
-Giảm số quyết định nghiệp vụ bị Planner tự suy diễn. AGY đặt câu hỏi cho một subagent chuyên trách đã đọc codebase và yêu cầu. Chỉ chuyển câu chưa đủ căn cứ cho người dùng. LangGraph giữ lịch sử trả lời, quyết định khi nào được lập plan và lưu trạng thái chờ. Người dùng có thể kiểm tra mỗi tiêu chí của plan bắt nguồn từ yêu cầu nào.
+Reduce the number of business decisions inferred by the Planner on its own. AGY asks questions to a dedicated subagent that has read the codebase and requirements. Only escalate questions with insufficient evidence to the user. LangGraph keeps the answer history, decides when planning is allowed to proceed, and persists waiting state. The user can inspect which requirement each plan criterion originates from.
 
-**Điểm chưa xác minh quan trọng nhất** là bản AGY CLI đang cài có nhận đúng skill `/grill-me` trong chế độ không tương tác, trả JSON theo schema và tiếp tục đúng cuộc trao đổi qua nhiều lượt hay không. Giai đoạn 1 phải trả lời bằng thử nghiệm thật. Không đánh dấu tích hợp thành công nếu chỉ có kết quả mock.
+**The most important unverified point** is whether the installed AGY CLI version properly recognizes the `/grill-me` skill in non-interactive mode, returns JSON matching the schema, and resumes the right conversation across multiple turns. Phase 1 must answer this with a real experiment. Do not mark the integration as successful based only on mock results.
 
-### Hiện trạng cần giữ
+### Existing Behavior to Preserve
 
-- `src/adapters/agyCliAdapter.ts` dùng chung `buildArgs` với `--disable-slash-commands` cho Planner và Reviewer. Giữ cờ ở cả hai đường hiện hữu. Chỉ adapter làm rõ được gọi đúng một skill cố định.
-- `src/nodes/agyPlannerNode.ts` đang thu thập impact và ghép tiêu chí Epic. Chuyển phần thu thập lên trước bước hỏi đáp, dùng lại cùng kết quả cho Planner. Bảo toàn cảnh báo thiếu context và ràng buộc của Epic.
-- `src/graph/workflowGraph.ts` có hai lối tới Planner, từ START và sau project_rules. Cả hai cần đi qua cùng điểm quyết định. Khi quy tắc thay đổi, kiểm tra lại những quyết định bị ảnh hưởng.
-- `POST /api/epics/plan` trong `src/server.ts` gọi AGY trực tiếp. Phải đưa lượt đề xuất Epic vào quy trình lưu trạng thái và đo ngân sách ở giai đoạn 5.
-- Giữ `PlanSchema` hiện tại cho đầu ra cuối cùng. Đặc tả là dữ liệu có phiên bản riêng. Không cho câu trả lời tự cấp quyền, mở rộng allowedFiles, thay lệnh Verify hoặc tự duyệt tích hợp.
+- `src/adapters/agyCliAdapter.ts` shares `buildArgs` with `--disable-slash-commands` for both Planner and Reviewer. Keep that flag on both existing paths. Only the clarification adapter is allowed to invoke one fixed skill.
+- `src/nodes/agyPlannerNode.ts` currently collects impact and composes Epic criteria. Move the collection step before the Q&A step and reuse the same result for Planner. Preserve missing-context warnings and Epic constraints.
+- `src/graph/workflowGraph.ts` has two paths to Planner: from START and after project_rules. Both must go through the same decision point. When rules change, re-check the affected decisions.
+- `POST /api/epics/plan` in `src/server.ts` calls AGY directly. Bring the Epic drafting call into the persisted-state and budget-accounting flow in Phase 5.
+- Keep the current `PlanSchema` for the final output. The specification is separately versioned data. Do not let answers self-grant permissions, expand allowedFiles, replace Verify commands, or self-approve integration.
 
-### Chế độ đề xuất
+### Proposed Modes
 
-| Chế độ | Hành vi | Khi thiếu skill |
+| Mode | Behavior | When skill is missing |
 |---|---|---|
-| Off | Giữ đường lập plan hiện tại, không gọi bước làm rõ | Hoạt động như cũ |
-| Auto | Dùng context và quy tắc để bỏ qua task đơn giản, đầy đủ. Khi còn quyết định quan trọng, gọi skill | Nếu cần hỏi, dừng và giải thích cách xử lý |
-| Always | Luôn gọi skill ít nhất một lần. Cho phép kết luận đã đủ thông tin mà không ép người dùng trả lời câu thừa | Dừng trước Planner |
+| Off | Keep the current planning path; do not invoke clarification | Works as before |
+| Auto | Use context and rules to skip simple, complete tasks. Invoke the skill when important decisions remain | If asking is required, stop and explain how to proceed |
+| Always | Always invoke the skill at least once. Allow concluding that information is already sufficient without forcing redundant questions | Stop before Planner |
 
-Mặc định hệ thống giữ Off trong thời gian triển khai. Chọn Auto mặc định cho workspace thí điểm sau khi qua giai đoạn 6. Run cũ thiếu cấu hình tiếp tục dùng Off. Dry-run dùng kịch bản mô phỏng có nhãn rõ. Người dùng muốn tiếp tục khi thiếu skill có thể tạo run mới ở Off. Không tự đổi chế độ.
+Keep the system default at Off during rollout. Default to Auto for the pilot workspace after passing Phase 6. Old runs without this setting continue using Off. Dry-run uses clearly labeled simulated scenarios. Users who want to continue when the skill is missing can create a new run in Off mode. Do not switch modes automatically.
 
-Khi cần người dùng, mỗi lượt hiện một câu, 2–4 lựa chọn khi phù hợp và ô nhập tự do. Cho phép câu chỉ nhập văn bản nếu không có lựa chọn đáng tin. Mặc định tối đa 8 câu gửi tới subagent, kể cả câu phải chuyển cho người dùng. Chuyển tiếp cùng câu không tính thêm lượt. Hiển thị số lượt đã dùng trên giới hạn, không dự đoán tổng số câu. Mọi lần gọi model, kể cả sửa JSON sai, đều tính ngân sách. Chỉ worker tiêu thụ iteration triển khai.
+When user input is needed, show one question per turn, 2–4 options when appropriate, and a free-text input field. Allow free-text-only questions if no reliable options exist. Default to at most 8 questions sent to the subagent, including questions escalated to the user. Escalating the same question does not count as an extra turn. Display turns used over the limit without predicting total question count. Every model call, including repairing invalid JSON, counts toward the budget. Only the worker consumes implementation iterations.
 
 ```mermaid
 flowchart TD
-  S[Task hoặc yêu cầu Epic] --> R[Quy tắc và context]
-  R --> M{Chế độ và mức độ rõ}
-  M -->|Off hoặc Auto đủ rõ| P[AGY Planner]
-  M -->|Cần phân tích| G[AGY /grill-me]
-  G --> Q{Kết quả hợp lệ}
-  Q -->|Còn câu hỏi| X[Subagent đọc yêu cầu và repo]
-  X -->|Có bằng chứng hợp lệ| G
-  X -->|Thiếu hoặc mâu thuẫn| H[Chờ người dùng]
-  H -->|Trả lời hoặc sửa| G
-  Q -->|Đủ dữ liệu| T[Chốt phiên bản đặc tả]
+  S[Task or Epic request] --> R[Rules and context]
+  R --> M{Mode and clarity}
+  M -->|Off or Auto already clear| P[AGY Planner]
+  M -->|Needs analysis| G[AGY /grill-me]
+  G --> Q{Valid result}
+  Q -->|Questions remaining| X[Subagent reads requirements and repo]
+  X -->|Valid evidence found| G
+  X -->|Missing or conflicting| H[Wait for user]
+  H -->|Answer or revise| G
+  Q -->|Sufficient data| T[Lock specification version]
   T --> P
-  Q -->|Hết hạn mức hoặc lỗi| B[Chờ xử lý]
-  B -->|Được phép tiếp tục| G
-  P --> A[Duyệt plan hoặc xác nhận Epic]
-  A -->|Task được duyệt| D[Viết test trước theo AC]
-  D --> E[Implement và tự review diff]
-  E --> F[Bàn giao cho người dùng push hoặc tạo PR]
-  F --> J[Chờ CI đúng commit]
-  J -->|Đạt| V[Review và duyệt cuối]
-  J -->|Lỗi| L[Chờ log lỗi cụ thể]
-  L -->|Có bằng chứng| K[Sửa đúng nguyên nhân]
+  Q -->|Quota exhausted or error| B[Wait for handling]
+  B -->|Allowed to continue| G
+  P --> A[Approve plan or confirm Epic]
+  A -->|Approved task| D[Write tests first per AC]
+  D --> E[Implement and self-review diff]
+  E --> F[Hand off for user to push or open PR]
+  F --> J[Wait for CI on exact commit]
+  J -->|Pass| V[Review and final approval]
+  J -->|Fail| L[Wait for concrete error log]
+  L -->|Evidence provided| K[Fix root cause]
   K --> E
 ```
 
-### Một subagent chịu trách nhiệm trả lời Clarification
+### One Subagent Responsible for Answering Clarification
 
-- Chọn một phiên chỉ đọc cho từng task. Ưu tiên phiên đã phân tích đúng requirement, module bị tác động, callers và test liên quan ở cùng revision. Nếu không có phiên phù hợp, khởi tạo đúng một phiên từ context đã thu thập. Không gọi nhiều agent để bỏ phiếu. Ghi lý do chọn, kiểm tra độ phù hợp bằng nguồn dẫn và làm mới khi context đổi.
-- Cấp cho phiên này yêu cầu gốc, quyết định đã duyệt, đặc tả Epic liên quan, project rules, tài liệu, mã và test có liên quan. Tìm thêm trong repo khi thiếu bằng chứng. Tách phiên khỏi AGY đặt câu hỏi, Worker và Reviewer. Không cấp quyền sửa file, duyệt plan, chạy lệnh tùy ý hay đọc workspace khác.
-- Tự trả lời về hành vi hiện có hoặc yêu cầu đã xác nhận bằng trích dẫn cụ thể. Yêu cầu mới có thể chủ đích thay đổi hành vi cũ. Không dùng test cũ để bác bỏ yêu cầu mới. Khi cần quyết định sản phẩm chưa có nguồn, gặp xung đột chưa giải quyết hoặc phải thay đổi quyền, chuyển đúng câu đó lên Action Card kèm đề xuất và lý do.
-- Ví dụ, subagent có thể dẫn `src/nodes/codexWorkerNode.ts` để giải thích lúc nào iteration tăng. Nếu chưa có quyết định về việc tự động mua thêm lượt khi hết ngân sách, subagent không được tự đồng ý.
+- Select one read-only session per task. Prefer a session that has already analyzed the right requirement, impacted modules, callers, and related tests at the same revision. If no suitable session exists, initialize exactly one session from the collected context. Do not call multiple agents to vote. Record why it was chosen, verify relevance via citations, and refresh when context changes.
+- Provide this session with the original requirement, approved decisions, related Epic specification, project rules, documentation, code, and relevant tests. Search further inside the repo when evidence is missing. Isolate this session from the questioning AGY, Worker, and Reviewer. Do not grant permission to edit files, approve plans, run arbitrary commands, or read other workspaces.
+- Answer questions about existing behavior or confirmed requirements itself with specific citations. New requirements may intentionally change old behavior. Do not use old tests to reject new requirements. When an unsourced product decision is needed, an unresolved conflict exists, or permissions must change, escalate that exact question to the Action Card with a recommendation and rationale.
+- For example, the subagent may cite `src/nodes/codexWorkerNode.ts` to explain when iteration increments. If there is no decision about automatically purchasing extra turns when the budget runs out, the subagent must not agree on its own.
 
-### Shift-left và chính sách giao kiểm thử cho CI
+### Shift-left and CI-delegated Testing Policy
 
-Áp dụng cho cả sáu giai đoạn triển khai và workflow đích, kể cả CLI, Studio, Epic, subagent, Worker, Reviewer, Verify, Retry và Resume. Quy tắc này ưu tiên hơn chỉ dẫn chạy test trong plan cũ. Trạng thái Off chỉ tắt Clarification.
+Applies to all six implementation phases and the target workflow, including CLI, Studio, Epic, subagent, Worker, Reviewer, Verify, Retry, and Resume. This rule takes precedence over test-execution instructions in older plans. Off only disables Clarification.
 
-1. **Trước coding** — Xác định AC, ví dụ đầu vào, kết quả quan sát được, ca biên, test liên quan và job CI chịu trách nhiệm. Viết test trước cho thay đổi hành vi. Refactor thuần giữ test mô tả hành vi. Ghi cách kiểm tra phù hợp cho tài liệu và thay đổi thị giác.
-2. **Local mặc định** — Chỉ đọc code và diff, tự rà cú pháp, type, import, phạm vi, nguy cơ regression và test đã viết. Giữ kiểm tra Git, diff, allowedFiles và quy tắc workspace. Không chạy compiler, build, lint, format, suite hay browser test toàn dự án. Không chạy lệnh gián tiếp qua script, hook, wrapper hoặc agent khác để né giới hạn.
-3. **Ngoại lệ duy nhất** — Chỉ khi logic phức tạp cần xác nhận nhanh, ghi lý do và chọn đúng một file bị ảnh hưởng. Dùng runner đã có với đường dẫn chính xác, không glob, thư mục, watch, fallback toàn suite hoặc tự cài dependency. Ví dụ với Vitest đã cài, `vitest run --silent --reporter=dot <file.test.ts>`, kiểm tra bộ lọc chỉ khớp file đó trước khi dùng. Với ESLint dùng `eslint --quiet <file.ts>`. Giới hạn cả stdout và stderr đưa vào context tối đa 30 dòng đã lọc, bảo toàn exit code.
-4. **Max Retry = 1** — Tối đa một lần chạy đầu và một lần chạy lại cho cùng kiểm tra trong task. Nếu lần đầu thất bại chưa rõ nguyên nhân, dừng ngay và báo file, lỗi ngắn, điều còn thiếu. Chỉ chạy lại một lần khi nguyên nhân rõ và đã sửa. Nếu vẫn lỗi, dừng. RED dự kiến của test nhắm đích cũng tiêu thụ lần đầu, GREEN là lần cuối. Không reset bằng Retry +1 iter, đổi agent, đổi lệnh hoặc restart.
-5. **Bàn giao** — Liệt kê file sửa, tóm tắt thay đổi, nêu kiểm tra đã thực hiện hoặc chưa chạy, đề xuất `git add -- <file...>`, `git commit -m "<tóm tắt>"` và `git push -u origin <nhánh>`. Nhắc rà phần đã stage. Không tự commit, push hay tạo PR. Nếu repo chỉ chạy CI trên PR, ghi rõ bước mở PR.
-6. **CI** — Chạy lint, kiểm tra format, typecheck, build, full suite, Chrome và các bài hồi quy trong pipeline sau push hoặc PR. Nếu runner hỗ trợ, chạy test mới trên mã gốc trong checkout tách biệt để xác nhận RED đúng assertion, sau đó GREEN trên commit đề xuất với cùng test. Lỗi hạ tầng không phải RED. Nếu thiếu bằng chứng RED, ghi rõ chỉ viết test trước, không tuyên bố đã chứng minh chu kỳ TDD. Không bắt buộc push riêng commit test.
-7. **Chờ kết quả** — Phân biệt `awaiting_ci` với pass. Chỉ chấp nhận bằng chứng job bắt buộc đúng repo, commit và nội dung đã review. Thiếu pipeline, thiếu job, bị hủy, bỏ qua, SHA cũ hoặc thay đổi sau push đều chưa đạt. Nếu chưa tích hợp nhà cung cấp, dùng Action Card nhận liên kết run, SHA và kết quả có người xác nhận. Không tự coi báo cáo tay là xác minh tự động.
-8. **CI thất bại** — Chỉ sửa khi nhận được stack trace, failed assertion hoặc chẩn đoán cụ thể kèm file và dòng từ job lỗi. Nếu chỉ có trạng thái đỏ, yêu cầu đoạn log liên quan rồi dừng. Không kéo toàn bộ log vào context. Chỉ sửa điểm gây lỗi, không refactor ngoài phạm vi. Bàn giao diff mới và chờ CI mới.
+1. **Before coding** — Define AC, example inputs, observable outcomes, edge cases, related tests, and the responsible CI job. Write tests first for behavioral changes. Pure refactors keep tests describing behavior. Record appropriate verification methods for docs and visual changes.
+2. **Default local behavior** — Only read code and diff, and self-review syntax, types, imports, scope, regression risks, and written tests. Keep Git, diff, allowedFiles, and workspace-rule checks. Do not run repo-wide compiler, build, lint, format, test suite, or browser tests. Do not run them indirectly through scripts, hooks, wrappers, or other agents to bypass this limit.
+3. **Single exception** — Only when complex logic needs quick confirmation, record the reason and select exactly one affected file. Use an existing runner with an exact file path; no globs, directories, watch mode, full-suite fallback, or auto-installing dependencies. For example, with installed Vitest: `vitest run --silent --reporter=dot <file.test.ts>`, verifying the filter matches only that file before running. With ESLint: `eslint --quiet <file.ts>`. Cap combined stdout and stderr placed into context at 30 filtered lines while preserving the exit code.
+4. **Max Retry = 1** — At most one initial run and one retry for the same check within a task. If the first run fails for an unclear cause, stop immediately and report the file, short error, and what is missing. Retry once only when the cause is clear and fixed. If it still fails, stop. Expected RED on a targeted test also consumes the initial run; GREEN is the final run. Do not reset this limit via Retry +1 iter, switching agents, changing commands, or restarting.
+5. **Handoff** — List modified files, summarize changes, note checks run and skipped, and suggest `git add -- <file...>`, `git commit -m "<summary>"`, and `git push -u origin <branch>`. Remind the user to review staged changes. Do not commit, push, or open a PR automatically. If the repo only runs CI on PRs, explicitly note the PR step.
+6. **CI** — Run lint, format check, typecheck, build, full suite, Chrome, and regression checks in the pipeline after push or PR. If the runner supports it, run new tests against the base code in a separate checkout to confirm RED with the right assertion, then GREEN on the proposed commit with the same test. Infrastructure failures are not RED. If RED evidence is missing, explicitly state that tests were only written first; do not claim a proven TDD cycle. A separate commit for tests is not required.
+7. **Waiting for results** — Distinguish `awaiting_ci` from pass. Only accept required-job evidence matching the exact repo, commit, and reviewed contents. Missing pipeline, missing jobs, cancelled, skipped, stale SHA, or post-push changes do not count as passing. If a provider integration does not exist yet, use an Action Card to accept the run URL, SHA, and human-confirmed result. Do not treat manual reports as automated verification.
+8. **CI failure** — Only fix when given a concrete stack trace, failed assertion, or diagnostic with file and line from the failing job. If only a red status is available, ask for the relevant log excerpt and stop. Do not pull the entire log into context. Fix only the failing cause; do not refactor out of scope. Hand off the new diff and wait for a new CI run.
 
-## Quy trình nghiệm thu chung
+## Shared Acceptance Process
 
-1. Trước khi sửa, ghi HEAD, thay đổi chưa commit, phiên bản Node, Git, AGY, nguồn và phiên bản skill. Chụp mốc Off với cùng bộ bài thử. Dùng repo Git tạm, DB riêng, cổng riêng và dữ liệu giả. Không dùng DB Studio đang hoạt động.
-2. Viết ca kiểm thử cho từng giai đoạn. Chỉ chạy nhóm test của giai đoạn và bộ chung trên CI. Bàn giao rồi chờ kết quả trước khi chuyển giai đoạn. Tuân thủ ngoại lệ local và giới hạn retry ở trên.
-3. Tự đối chiếu và ghi biên bản theo lựa chọn của chủ dự án. Chỉ chuyển tiếp khi toàn bộ tiêu chí của giai đoạn đạt. Không tính test bị bỏ qua, thiếu quyền truy cập hoặc chưa có ngân sách là đạt.
-4. Không dùng quota thật ngoài các phép thử đã được cấp ngân sách. Thống nhất trước repo, model, effort, giới hạn lượt, thời gian và chi phí. Tách thử nghiệm này khỏi đối chứng 8D của kế hoạch nâng cấp trước.
+1. Before editing, record HEAD, uncommitted changes, Node, Git, and AGY versions, plus skill source and version. Capture an Off baseline with the same test set. Use a temporary Git repo, isolated DB, separate port, and mock data. Do not use the live Studio DB.
+2. Write test cases for each phase. Run only the phase test group and the shared suite on CI. Hand off and wait for results before advancing. Follow the local exception and retry limit above.
+3. Self-check and write a sign-off record according to the project owner's choice. Advance only when every criterion in the phase passes. Do not count skipped tests, missing access, or missing budget as passing.
+4. Do not spend real quota outside budgeted probes. Agree in advance on repo, model, effort, turn limit, time limit, and cost. Keep this evaluation separate from the previous upgrade plan's 8D comparison.
 
-**Bộ chung chỉ chạy trên CI** — Xác định pipeline thực tế và các script được repo hỗ trợ. Cấu hình job lint, format check, typecheck, build backend và UI, toàn bộ test, Studio trên Chrome và dry-run revise. Nếu thiếu job, bổ sung hoặc ghi nhận thiếu và giữ trạng thái chờ. Probe AGY thật chỉ dùng runner tin cậy được cấp ngân sách, không cấp secret cho mã PR chưa tin cậy.
+**Shared CI-only suite** — Identify the actual pipeline and scripts supported by the repo. Configure jobs for lint, format check, typecheck, backend and UI build, full tests, Studio in Chrome, and dry-run revise. If a job is missing, add it or record the gap and remain waiting. Real AGY probes may only use trusted budgeted runners; do not expose secrets to untrusted PR code.
 
-Kiểm tra cả hai chế độ thực thi cũ và TDD. Giữ các bài hồi quy duyệt/sửa/từ chối plan, Retry +1 iter, Resume queue, khôi phục sau restart, diff thay đổi, ngoài phạm vi, hai tab, kiểm tra chất lượng, duyệt cuối, Epic, quy tắc và hạn mức. Mốc gần nhất của dự án là 125 test, cần đếm lại khi bắt đầu thực hiện.
+Check both legacy and TDD execution modes. Preserve regression tests for plan approve/revise/reject, Retry +1 iter, Resume queue, restart recovery, changed diff, out-of-scope edits, two tabs, quality checks, final approval, Epic, rules, and budget. The project's most recent baseline is 125 tests; recount when starting implementation.
 
-## 1. Xác minh /grill-me và giao thức AGY CLI
+## 1. Verify /grill-me and the AGY CLI Protocol
 
-**Đầu ra** là quyết định có thể dùng trực tiếp skill hay phải dừng để xử lý tương thích.
+**Deliverable:** a decision on whether the skill can be used directly or whether we must stop to resolve compatibility.
 
-- [ ] Xác định pipeline và trigger push/PR, danh sách job bắt buộc, nơi lấy SHA và bằng chứng. Nếu chưa có pipeline, đưa cấu hình CI vào thay đổi đầu tiên. Không chạy bộ chung tại máy phát triển để thay thế.
-- [ ] Kiểm tra AGY CLI tại đúng binary, tài khoản, thư mục, model và profile mà Studio sử dụng. Xác định cách đăng ký, tên đầy đủ, phiên bản và nguồn skill. Kiểm tra trùng tên giữa plugin và workspace. Chỉ dùng nguồn đã tin cậy.
-- [ ] Tạo probe độc lập trong `scripts/probe-grill-me.ts`. Thử lần lượt lệnh trực tiếp, stream-json và stream-json kèm JSON Schema tối thiểu. Gửi task mơ hồ, trả lời một câu rồi kiểm tra câu tiếp theo có phản ánh lựa chọn vừa nhập. Đối chiếu bằng dấu hiệu thực thi skill từ CLI hoặc nhật ký công cụ đã lọc. Câu trả lời có vẻ phù hợp chưa đủ làm bằng chứng.
-- [ ] So sánh hai cách duy trì ngữ cảnh. Ưu tiên truyền lại đặc tả và lịch sử có cấu trúc cho mỗi lượt. Nếu cần conversation ID, dùng ID gắn riêng với thread, repo và phiên bản quyết định. Không dùng `--continue` trỏ tới cuộc trò chuyện gần nhất.
-- [ ] Thử với hai workspace chứa dữ liệu đánh dấu khác nhau. Kiểm tra timeout, hủy tiến trình, thiếu skill, schema sai và lệnh bị từ chối. Kiểm tra Git HEAD, index, file tracked và untracked trước/sau. Tách tham số cố định khỏi nội dung do người dùng nhập.
-- [ ] Chốt bằng văn bản giao thức đã chứng minh. Nếu chỉ chạy được tương tác trong terminal, dừng giai đoạn. Có thể đề xuất dùng hướng dẫn skill đã được phép ở dạng prompt riêng, nhưng cần chủ dự án chọn lại phạm vi trước khi dùng cách đó.
+- [ ] Identify the pipeline and push/PR triggers, required job list, and where to retrieve SHA and evidence. If no pipeline exists, include CI configuration in the first change. Do not run the shared suite locally as a substitute.
+- [ ] Check AGY CLI using the exact binary, account, directory, model, and profile Studio uses. Determine registration method, full name, version, and skill source. Check for name collisions between plugins and workspaces. Only use trusted sources.
+- [ ] Create a standalone probe in `scripts/probe-grill-me.ts`. Test direct command, stream-json, and stream-json with a minimal JSON Schema in order. Send an ambiguous task, answer one question, and verify the next question reflects the chosen answer. Cross-check using skill-execution signals from the CLI or filtered tool logs. A plausible answer alone is not enough evidence.
+- [ ] Compare two ways of maintaining context. Prefer resending the structured specification and history on each turn. If a conversation ID is needed, use an ID bound specifically to the thread, repo, and decision revision. Do not use `--continue` pointing to the most recent conversation.
+- [ ] Test with two workspaces containing distinct marker data. Verify timeout, process cancellation, missing skill, invalid schema, and denied commands. Check Git HEAD, index, tracked files, and untracked files before and after. Separate fixed arguments from user-provided input.
+- [ ] Document the proven protocol in writing. If it only works interactively in a terminal, stop the phase. You may propose using approved skill instructions as a separate prompt, but the project owner must re-approve the scope before taking that path.
 
-| Ca | Phép thử | Điều kiện đạt |
+| Case | Test | Pass criteria |
 |---|---|---|
-| 1A | Probe thật với câu hỏi và câu trả lời | Có bằng chứng skill chạy, ít nhất hai lượt liên kết đúng và kết quả máy đọc được |
-| 1B | Thiếu skill, timeout, output không hợp lệ | Lỗi phân loại rõ, không gọi Planner hay Worker tiếp, không lặp vô hạn |
-| 1C | Hai repo và input chứa slash command khác | Không lẫn dữ liệu, không mở rộng lệnh ngoài danh sách, không thay đổi repo |
-| 1D | Kiểm tra args ở cả ba vai trò | Planner và Reviewer giữ cờ tắt slash command, chỉ Clarification được phép gọi skill |
-| 1E | Probe subagent độc lập với hai repo và một câu thiếu dữ kiện | Đọc đúng nguồn, không ghi file, không lẫn phiên, chuyển câu thiếu dữ kiện cho người dùng |
-| 1F | Kiểm tra cấu hình pipeline và trigger | Các job bắt buộc có trên CI, không yêu cầu chạy local |
+| 1A | Real probe with question and answer | Evidence the skill ran, at least two properly linked turns, and machine-readable output |
+| 1B | Missing skill, timeout, invalid output | Clear error classification; neither Planner nor Worker is invoked next; no infinite loop |
+| 1C | Two repos and input containing another slash command | No data leakage, no command expansion outside the allowlist, no repo mutations |
+| 1D | Inspect args across all three roles | Planner and Reviewer keep slash commands disabled; only Clarification may invoke the skill |
+| 1E | Standalone subagent probe with two repos and one underspecified question | Reads the right sources, writes no files, no session cross-talk, escalates the missing-data question to the user |
+| 1F | Inspect pipeline config and triggers | Required jobs exist on CI; no local execution required |
 
-**Kiểm thử** — CI chạy nhóm `tests/adapters`, bộ chung và probe thật riêng. Lưu phiên bản CLI, tên skill, ma trận thử, mã thoát, số lượt tính phí và transcript đã loại thông tin nhạy cảm. Nếu chưa đạt, bỏ probe khỏi đường chạy chính và giữ Off.
+**Verification** — CI runs `tests/adapters`, the shared suite, and the separate real probe. Save CLI version, skill name, test matrix, exit codes, billed turn count, and sanitized transcripts. If it does not pass, remove the probe from the main path and stay Off.
 
-## 2. Chuẩn hóa câu hỏi, câu trả lời và Task Specification
+## 2. Standardize Questions, Answers, and Task Specification
 
-**Đầu ra** là bộ schema Zod, adapter riêng, kịch bản mock và hợp đồng dữ liệu dùng chung giữa backend với UI.
+**Deliverable:** Zod schemas, dedicated adapter, mock scenarios, and shared data contract between backend and UI.
 
-- [ ] Tách `src/state/clarification.ts` và thêm trường tùy chọn vào `workflowState.ts`. Lưu mode, số câu đã trình bày, giới hạn, revision, fingerprint nguồn và câu đang chờ. Dùng giá trị mặc định tương thích checkpoint cũ.
-- [ ] Thêm `clarify` qua adapter riêng hoặc capability tùy chọn trong `src/adapters/types.ts`, `factory.ts`, `agyCliAdapter.ts` và `mockAdapters.ts`. Dùng lại kiểm tra schema, timeout, tín hiệu hủy và xử lý NDJSON. Giới hạn đề xuất một lần sửa output lỗi, kiểm tra ngân sách trước mỗi lần gọi.
-- [ ] Tách kết quả AGY thành `ask`, `ready` và `blocked`. Server cấp questionId, xác minh ID lựa chọn, kiểu trả lời và revision. Phân biệt câu trả lời có bằng chứng của subagent với quyết định trực tiếp của người dùng. Lưu `answeredBy`, `sourceRefs`, `contextFingerprint` và trạng thái `answered` hoặc `needs_user`. Kiểm tra nguồn thuộc đúng repo hoặc requirement, đúng revision và có nội dung hỗ trợ kết luận. Lựa chọn khuyến nghị không tự biến thành câu trả lời.
-- [ ] Lưu bản đặc tả theo phiên bản bất biến. Mỗi AC có ID và nguồn xuất phát. Ghi rõ đâu là sự kiện từ repo, quyết định người dùng và giả định. Khi sửa câu cũ, tạo revision mới, giữ lịch sử và vô hiệu hóa các câu trả lời phụ thuộc. Nếu không xác định được phụ thuộc, hỏi lại phần sau.
-- [ ] Chặn ready nếu còn vấn đề bắt buộc, AC chưa kiểm chứng được hoặc có mâu thuẫn chưa xử lý. Giới hạn độ dài câu hỏi, câu trả lời và payload tại API, không đưa toàn bộ transcript vào log.
+- [ ] Extract `src/state/clarification.ts` and add optional fields to `workflowState.ts`. Store mode, questions presented, limit, revision, source fingerprint, and pending question. Use defaults compatible with old checkpoints.
+- [ ] Add `clarify` via a dedicated adapter or optional capability in `src/adapters/types.ts`, `factory.ts`, `agyCliAdapter.ts`, and `mockAdapters.ts`. Reuse schema validation, timeout, abort signal, and NDJSON handling. Default to one retry to repair invalid output; check budget before every call.
+- [ ] Split AGY results into `ask`, `ready`, and `blocked`. The server assigns questionId and validates option ID, answer type, and revision. Distinguish evidence-backed subagent answers from direct user decisions. Store `answeredBy`, `sourceRefs`, `contextFingerprint`, and status `answered` or `needs_user`. Verify sources belong to the right repo or requirement, match the revision, and support the conclusion. A recommended option never becomes an answer automatically.
+- [ ] Persist specifications as immutable versions. Each AC has an ID and origin. Clearly mark repo facts, user decisions, and assumptions. When editing an earlier answer, create a new revision, retain history, and invalidate dependent answers. If dependencies cannot be determined, re-ask the downstream questions.
+- [ ] Block ready if required issues remain, any AC is unverifiable, or unresolved conflicts exist. Limit question, answer, and payload sizes at the API; do not log full transcripts.
 
-| Dữ liệu | Trường tối thiểu |
+| Data | Minimum fields |
 |---|---|
-| Question | id, revision, topic, text, required, options, recommendedId tùy chọn, rationale, fileRefs |
-| Answer | questionId, revision, selectedId hoặc text, thời điểm và nguồn xác nhận |
-| Decision | id, nội dung, nguồn, tham chiếu câu trả lời hoặc file, trạng thái hiệu lực |
+| Question | id, revision, topic, text, required, options, optional recommendedId, rationale, fileRefs |
+| Answer | questionId, revision, selectedId or text, timestamp, and confirmation source |
+| Decision | id, content, source, answer or file reference, validity status |
 | TaskSpec | version, objective, inScope, outOfScope, constraints, decisions, assumptions, acceptanceCriteria, edgeCases, dependencies, verification, openQuestions, contextFingerprint |
 
-| Ca | Phép thử | Điều kiện đạt |
+| Case | Test | Pass criteria |
 |---|---|---|
-| 2A | Parse ba loại output và cả câu tự do | Dữ liệu hợp lệ round-trip qua JSON và checkpoint không mất thông tin |
-| 2B | ID trùng, lựa chọn giả, text rỗng, payload quá lớn, ready còn blocker | Bị từ chối rõ ràng, không ghi trạng thái sai |
-| 2C | Sửa câu đầu sau khi trả lời ba câu | Bản cũ còn truy vết, quyết định phụ thuộc không được dùng lại |
-| 2D | Nạp run cũ và chạy Off | Không phát sinh câu hỏi, không thay đổi PlanSchema hay số lượt gọi gốc |
-| 2E | Nguồn giả, sai revision, bằng chứng trái yêu cầu, tự nhận là người dùng | Không tự chốt, nguồn trả lời do server gán |
-| 2F | Nạp trạng thái cũ không có dữ liệu CI | Không tự suy ra pass từ thiếu kết quả |
+| 2A | Parse all three output types and free-text answers | Valid data round-trips through JSON and checkpoints without loss |
+| 2B | Duplicate IDs, fake option, empty text, oversized payload, ready with blocker | Rejected cleanly without writing bad state |
+| 2C | Edit the first answer after answering three questions | Old version remains traceable; dependent decisions are not reused |
+| 2D | Load old run and run in Off mode | No questions generated; PlanSchema and original call count unchanged |
+| 2E | Fake source, wrong revision, evidence contradicting requirement, self-claimed user role | Does not self-lock; answer origin is assigned by the server |
+| 2F | Load old state without CI data | Never infers pass from missing results |
 
-**Kiểm thử** — CI chạy nhóm `tests/state tests/adapters tests/config` và bộ chung. Tạo `tests/state/clarification.test.ts` và fixture đã lọc từ giai đoạn 1. Khi quay lui, giữ trường dữ liệu mới và chỉ tắt tính năng cho run mới.
+**Verification** — CI runs `tests/state tests/adapters tests/config` and the shared suite. Create `tests/state/clarification.test.ts` and sanitized fixtures from Phase 1. On rollback, keep the new data fields and disable the feature for new runs only.
 
-## 3. Điều phối hỏi đáp trong LangGraph, API và CLI
+## 3. Orchestrate Q&A in LangGraph, API, and CLI
 
-**Đầu ra** là vòng hỏi đáp hoạt động hoàn chỉnh qua API và terminal, có thể kiểm thử độc lập với giao diện.
+**Deliverable:** a complete Q&A loop working over API and terminal, testable independently of the UI.
 
-- [ ] Trong `src/graph/workflowGraph.ts`, `routing.ts` và `src/nodes/`, thêm bước lấy context, quyết định mode, gọi skill, chờ trả lời và kiểm tra đặc tả. Tách node gọi AGY khỏi node gọi `interrupt()` để khi trả lời không trả phí lại cho câu đã hỏi.
-- [ ] Auto ưu tiên đọc file, test, quy tắc và API có sẵn. Hỏi khi còn nhiều hành vi nghiệp vụ hợp lệ, thay đổi quyền, dữ liệu, tương thích hoặc tiêu chí thành công chưa rõ. Ghi lý do hỏi hoặc bỏ qua. Nếu dùng model để phân loại, tính lượt đó vào ngân sách.
-- [ ] Cập nhật `src/server.ts`, `src/cli.ts`, `src/config/env.ts` và `src/server/recovery.ts`. Đề xuất `STUDIO_CLARIFICATION_MODE=off|auto|always`, `STUDIO_CLARIFICATION_MAX_ROUNDS=8` và cờ CLI tương ứng. Lưu cấu hình thực tế theo run. Bổ sung các node trước lần ghi vào kiểm tra recovery khi chưa có baseline.
-- [ ] Giữ lifecycle `paused`, bổ sung pendingInterrupt loại `clarification`. Dùng `POST /api/runs/:threadId/resume` với action answer, revise hoặc abort. Xác minh thread, revision, questionId và trạng thái ngay trước khi nhận quyết định. Trả 400 cho payload sai, 409 cho câu đã xử lý hoặc hết hiệu lực. SSE phát snapshot mới.
-- [ ] Áp dụng giới hạn tại nơi thực thi. Thay mặc định chạy toàn repo trong `src/config/env.ts`, ví dụ env và gợi ý `workspaceService.ts`. Kiểm soát cả `verifyCommands` và `gates.checks` của `src/verify/verifier.ts`, kể cả override từ API, checkpoint cũ và project rules. Không chuyển lệnh tùy ý từ repo vào CI. Chỉ cho chạy ngoại lệ qua runner giới hạn file. Ràng buộc quyền chạy công cụ của agent, không chỉ dựa vào prompt.
-- [ ] Trong `verifyNode.ts` và graph, giữ audit diff độc lập với trạng thái CI. Không dùng kết quả danh sách lệnh rỗng làm bằng chứng pass. Thêm interrupt chờ CI trước duyệt cuối, không tự kích hoạt Worker khi CI lỗi thiếu log. Xử lý cả CLI, Studio và Epic.
-- [ ] Thêm nhánh trả lời bằng subagent trước interrupt. Kiểm tra câu trả lời và nguồn trước khi gửi lại AGY. Nếu người dùng sửa quyết định, cập nhật cùng phiên hoặc dựng lại từ lịch sử còn hiệu lực. Lỗi subagent không được biến thành câu trả lời.
-- [ ] Bổ sung trạng thái TDD trong graph, `codexWorkerNode.ts`, request của Codex, mock và verifier. Ghi nhận bước viết test trước bước triển khai, không đòi chạy test local, thu diff kể cả khi tiến trình lỗi. Ghi AC, phase, lệnh được phép, mã thoát, lý do thất bại và hash test. Giữ PlanSchema bằng cách lưu ánh xạ AC sang test riêng theo phiên bản plan. Đưa lên duyệt cùng plan.
-- [ ] Hiện Worker tăng iteration mỗi lần vào node. Chuyển sang tăng một lần khi bắt đầu một lượt thực hiện plan. Các bước RED, GREEN và refactor trong lượt đó dùng chung iteration. Giới hạn số lần gọi theo từng bước và ngân sách tổng. Retry +1 iter không cấp thêm lượt kiểm tra local. Đưa bằng chứng thực thi RED và GREEN sang CI.
-- [ ] Khi hết 8 câu mà còn blocker, dừng cho người dùng sửa câu trả lời, cho phép thêm lượt theo chính sách hoặc hủy. Chặn vòng hỏi trùng khi không có thông tin mới. `autoApprovePlan` không được trả lời hộ. Không tự gọi Worker trong quá trình hỏi.
-- [ ] Truyền cùng specVersion cho Planner, Worker, Verify, reviewer từng phần, reviewer tổng hợp và duyệt cuối. Kiểm tra AC của đặc tả được ánh xạ vào plan và bằng chứng Verify. Nếu plan thiếu AC bắt buộc, chặn trước khi ghi. Không lấy danh sách file từ skill làm quyền ghi. Retry giữ revision đang hiệu lực.
+- [ ] In `src/graph/workflowGraph.ts`, `routing.ts`, and `src/nodes/`, add steps for context collection, mode decision, skill invocation, waiting for answers, and specification validation. Separate the AGY-calling node from the `interrupt()` node so answering does not re-bill the question already asked.
+- [ ] Auto prefers reading existing files, tests, rules, and APIs. Ask when multiple valid business behaviors exist, or when permissions, data, compatibility, or success criteria are unclear. Record the reason for asking or skipping. If a model is used to classify, count that call toward the budget.
+- [ ] Update `src/server.ts`, `src/cli.ts`, `src/config/env.ts`, and `src/server/recovery.ts`. Propose `STUDIO_CLARIFICATION_MODE=off|auto|always`, `STUDIO_CLARIFICATION_MAX_ROUNDS=8`, and matching CLI flags. Persist effective config per run. Include pre-write nodes in recovery checks when no baseline exists yet.
+- [ ] Keep lifecycle `paused` and add pendingInterrupt type `clarification`. Use `POST /api/runs/:threadId/resume` with actions answer, revise, or abort. Validate thread, revision, questionId, and status immediately before accepting a decision. Return 400 for invalid payloads and 409 for already-handled or stale questions. Emit updated snapshots over SSE.
+- [ ] Enforce limits where execution happens. Replace repo-wide default commands in `src/config/env.ts`, env examples, and `workspaceService.ts` suggestions. Enforce both `verifyCommands` and `gates.checks` in `src/verify/verifier.ts`, including API overrides, old checkpoints, and project rules. Do not forward arbitrary repo commands into CI. Only allow the exception through a file-scoped runner. Constrain agent tool permissions, not just prompts.
+- [ ] In `verifyNode.ts` and the graph, keep diff audits independent from CI status. Do not treat an empty command list as pass evidence. Add an awaiting-CI interrupt before final approval; do not auto-trigger Worker when CI fails without logs. Handle CLI, Studio, and Epic.
+- [ ] Add the subagent-answering branch before interrupt. Validate the answer and sources before sending back to AGY. If the user revises a decision, update the same session or rebuild from still-valid history. Subagent errors must never become answers.
+- [ ] Add TDD state in the graph, `codexWorkerNode.ts`, Codex requests, mocks, and verifier. Record the write-tests step before implementation without requiring local test runs; collect diffs even when the process fails. Record AC, phase, allowed command, exit code, failure reason, and test hash. Preserve PlanSchema by storing AC-to-test mapping separately per plan version. Present it for approval alongside the plan.
+- [ ] Currently Worker increments iteration every time the node is entered. Change it to increment once when starting a plan-execution round. RED, GREEN, and refactor steps within that round share the same iteration. Cap calls per step and total budget. Retry +1 iter does not grant extra local checks. Move RED and GREEN execution evidence to CI.
+- [ ] When 8 questions are exhausted and blockers remain, pause for the user to revise answers, grant extra rounds per policy, or cancel. Block duplicate question loops when no new information exists. `autoApprovePlan` must never answer on the user's behalf. Never auto-invoke Worker during clarification.
+- [ ] Pass the same specVersion to Planner, Worker, Verify, per-part reviewer, summary reviewer, and final approval. Check that specification ACs map into the plan and Verify evidence. If a plan misses required ACs, block before writing. Never treat file lists from the skill as write permissions. Retry keeps the active revision.
 
-| Ca | Phép thử | Điều kiện đạt |
+| Case | Test | Pass criteria |
 |---|---|---|
-| 3A | Off, Auto rõ, Auto mơ hồ và Always | Đúng nhánh theo fixture, không hỏi câu đã có đáp án trong repo |
-| 3B | Ba câu, sửa câu trước, trả lời tiếp và chốt | Planner chỉ nhận revision mới nhất, Worker chưa chạy trước khi được phép |
-| 3C | Max iter 1, hỏi nhiều vòng, sau đó Retry +1 iter | Iter vẫn bằng 0 khi hỏi, Retry chỉ tăng giới hạn triển khai một lần |
-| 3D | Hết lượt, lỗi schema, hủy, thiếu AC, bật auto-approve | Không bỏ qua blocker hoặc tự chuyển DONE, không vượt giới hạn |
-| 3E | Hai client gửi đồng thời cùng câu | Một quyết định có hiệu lực, yêu cầu cũ trả 409, chỉ một lượt AGY kế tiếp |
-| 3F | Ba câu có nguồn và một quyết định mới | Một subagent trả lời ba câu, chỉ một interrupt, lưu đủ nguồn |
-| 3G | Bug fixture, test xanh từ đầu, thiếu dependency, sửa test sau khi có kết quả | CI chỉ xác nhận RED khi lỗi đúng hành vi trên mã gốc, không tái dùng kết quả của test đã đổi |
-| 3H | Max 1 iter với nhiều AC, thử xóa test rồi refactor | Không trừ iter theo phase, chặn xóa test trái phép, chờ CI trước duyệt cuối |
-| 3I | Thử lệnh toàn repo từ config, gate, agent và API | Không tiến trình kiểm tra toàn repo nào được tạo ở local |
-| 3J | Logic phức tạp, một file, lỗi rõ và lỗi chưa rõ | Chỉ đúng file, tối đa 30 dòng, lỗi chưa rõ dừng ngay, lỗi rõ tối đa một lần chạy lại |
+| 3A | Off, clear Auto, ambiguous Auto, and Always | Follows the right fixture branch; does not ask questions already answered in the repo |
+| 3B | Three questions, edit an earlier answer, continue answering, and lock | Planner receives only the latest revision; Worker has not run before approval |
+| 3C | Max iter 1, multiple Q&A rounds, then Retry +1 iter | Iteration stays 0 during Q&A; Retry increases implementation limit once |
+| 3D | Exhausted turns, schema error, cancel, missing AC, auto-approve enabled | Never skips blockers or auto-moves to DONE; never exceeds limits |
+| 3E | Two clients submit the same question concurrently | One decision wins; stale request returns 409; only one next AGY call |
+| 3F | Three sourced questions and one new decision | One subagent answers three; only one interrupt; all sources persisted |
+| 3G | Bug fixture, green-from-start test, missing dependency, editing test after result | CI confirms RED only on the right behavioral failure against base code; never reuses results for a changed test |
+| 3H | Max 1 iter with multiple ACs; attempt deleting test then refactoring | Does not deduct iter per phase; blocks unauthorized test deletion; waits for CI before final approval |
+| 3I | Attempt repo-wide commands from config, gate, agent, and API | No repo-wide check process is spawned locally |
+| 3J | Complex logic, single file, clear error vs unclear error | Only the exact file, max 30 lines, unclear error stops immediately, clear error retries at most once |
 
-**Kiểm thử** — CI chạy nhóm `tests/graph tests/nodes tests/cli tests/server tests/verify` và bộ chung. Lưu trace node, revision, số lượt mock và mã phản hồi. Nếu lỗi điều phối, giữ checkpoint và quay về Off cho thread mới.
+**Verification** — CI runs `tests/graph tests/nodes tests/cli tests/server tests/verify` and the shared suite. Save node traces, revisions, mock call counts, and response codes. If orchestration fails, preserve checkpoints and revert new threads to Off.
 
-## 4. Tích hợp Task Composer, Action Card và canvas
+## 4. Integrate Task Composer, Action Card, and Canvas
 
-**Đầu ra** là luồng hỏi đáp trong Studio cho phép người dùng hiểu lý do hỏi, sửa quyết định và đối chiếu đặc tả với plan.
+**Deliverable:** a Studio Q&A flow letting users understand why questions are asked, edit decisions, and trace specifications to plans.
 
-- [ ] Action Card bàn giao hiển thị file, tóm tắt, lệnh Git gợi ý và trạng thái CI. Khi lỗi, yêu cầu đoạn log tối thiểu. Khi chờ CI không tự chạy lại test hoặc hao iteration.
-- [ ] Cập nhật `web/src/types.ts`, `api.ts` và `App.tsx` theo hợp đồng giai đoạn 3. Task Composer cho chọn Off, Auto hoặc Always trước khi tạo task. Hiển thị chế độ đã lưu khi chạy, phân biệt mock và skill thật.
-- [ ] Trong `StudioPanel`, giữ Action Card cố định khi chờ. Hiện “Câu 2/8”, lý do, nguồn, lựa chọn khuyến nghị và ô trả lời tự do. Cho phép gửi, xem lại, sửa và hủy. Không tự gửi lựa chọn. Tắt gửi khi trống hoặc đang xử lý. Chuyển thao tác chính của composer sang câu hỏi đang chờ.
-- [ ] Hiển thị lịch sử trong bảng phải mở rộng. Trước khi sửa, chỉ rõ nhóm câu có thể phải trả lời lại. Sau khi sửa, đánh dấu quyết định cũ hết hiệu lực. Tách bản nháp theo thread, revision và questionId. Không chuyển nội dung nháp từ task này sang task khác.
-- [ ] Cập nhật `WorkflowCanvas`, `WorkflowNodes`, `RunsAndChecksViews` và `styles/lunation.css`. Tự tập trung vào node đang hỏi khi mở bảng. Giữ khả năng kéo và zoom. Hiển thị version và liên kết từng AC với bước plan, kết quả kiểm tra hoặc trạng thái còn thiếu.
-- [ ] Khi SSE nối lại hoặc API trả 409, tải snapshot mới, giữ câu trả lời chưa gửi riêng để người dùng đối chiếu. Không gửi lại tự động. Đảm bảo thứ tự Tab, nhãn đọc màn hình, thông báo lỗi và focus sau chuyển câu. Render nội dung AGY dưới dạng văn bản an toàn.
+- [ ] The handoff Action Card displays files, summary, suggested Git commands, and CI status. On failure, request the minimal log excerpt. While awaiting CI, do not re-run tests or consume iterations.
+- [ ] Update `web/src/types.ts`, `api.ts`, and `App.tsx` per the Phase 3 contract. Task Composer lets users choose Off, Auto, or Always before creating a task. Show the persisted mode while running, distinguishing mock from real skill.
+- [ ] In `StudioPanel`, keep the Action Card pinned while waiting. Show “Question 2/8”, rationale, sources, recommended option, and free-text input. Support submit, review, revise, and cancel. Never auto-submit an option. Disable submit when empty or processing. Shift the composer's primary action to the pending question.
+- [ ] Show history in the expandable right panel. Before editing, clearly indicate which downstream questions may need to be re-answered. After editing, mark stale decisions invalidated. Scope drafts by thread, revision, and questionId. Never leak drafts between tasks.
+- [ ] Update `WorkflowCanvas`, `WorkflowNodes`, `RunsAndChecksViews`, and `styles/lunation.css`. Auto-focus the currently asking node when opening the panel. Preserve pan and zoom. Show spec version and link each AC to plan steps, check results, or missing status.
+- [ ] On SSE reconnect or API 409, load the latest snapshot and keep the unsent draft separately for user review. Do not auto-resubmit. Ensure Tab order, screen-reader labels, error messages, and focus after advancing questions. Render AGY content as safe text.
 
-| Ca | Phép thử | Điều kiện đạt |
+| Case | Test | Pass criteria |
 |---|---|---|
-| 4A | Dry-run rõ, mơ hồ và chỉ nhập văn bản | Đúng chế độ, số câu và trạng thái, không có lựa chọn được xác nhận ngầm |
-| 4B | Sửa câu 1 sau câu 3 và xem plan | Có cảnh báo trước khi sửa, chỉ quyết định còn hiệu lực xuất hiện trong đặc tả mới |
-| 4C | Hai tab, nhấn đúp, mất SSE, đổi task rồi quay lại | Một lần nhận câu trả lời, tab cũ cập nhật đúng, không lẫn bản nháp |
-| 4D | Chrome 1366×768 và 1920×1080, bàn phím, câu dài | Nút gửi luôn tiếp cận được, không che nội dung, node liên quan vẫn nhìn thấy |
-| 4E | Thiếu skill, hết lượt, hủy và nhận văn bản chứa HTML | Hiện đúng hướng xử lý, không thực thi HTML, không vô tình khởi chạy Worker |
-| 4F | Xem lịch sử tự trả lời, sửa quyết định, xem RED và GREEN | Hiện rõ nguồn, tác giả và bằng chứng theo AC, chỉ câu cần người mới bật Action Card |
-| 4G | Bàn giao và CI đỏ thiếu log | Có file, tóm tắt, lệnh Git, không tự push hoặc sửa khi thiếu log |
+| 4A | Clear, ambiguous, and free-text-only Dry-runs | Correct mode, question count, and status; no option implicitly confirmed |
+| 4B | Edit question 1 after question 3 and view plan | Warning shown before edit; only active decisions appear in the new spec |
+| 4C | Two tabs, double-click, dropped SSE, switch tasks and return | Answer accepted once; stale tab updates cleanly; no cross-task draft leaks |
+| 4D | Chrome 1366×768 and 1920×1080, keyboard, long questions | Submit stays reachable, no occluded content, related node stays visible |
+| 4E | Missing skill, exhausted turns, cancel, and HTML-containing output | Shows proper guidance; does not execute HTML; does not accidentally start Worker |
+| 4F | Inspect auto-answered history, edit decision, view RED and GREEN | Clearly shows source, author, and per-AC evidence; only human-needed questions trigger Action Card |
+| 4G | Handoff and red CI without logs | Shows files, summary, Git commands; does not auto-push or fix without logs |
 
-**Kiểm thử** — Thêm `scripts/studio-clarification.ts` vào `scripts/studio-browser.ts`. CI build UI, chạy Studio trên Chrome và bộ chung. Lưu ảnh từng trạng thái, trace trình duyệt đã lọc và phản hồi 409. Khi quay lui, giữ UI tương thích cho run đang chờ hoặc cung cấp đường trả lời qua CLI trước khi hạ phiên bản.
+**Verification** — Add `scripts/studio-clarification.ts` to `scripts/studio-browser.ts`. CI builds the UI and runs Studio in Chrome plus the shared suite. Save screenshots per state, sanitized browser traces, and 409 responses. On rollback, keep UI compatible for paused runs or provide a CLI answer path before downgrading.
 
-## 5. Phục hồi SQLite, hàng đợi, ngân sách và Epic
+## 5. SQLite Recovery, Queue, Budget, and Epics
 
-**Đầu ra** là phiên hỏi đáp phục hồi được sau restart, có giới hạn chi phí và không làm mất các kiểm tra trước khi ghi file.
+**Deliverable:** a Q&A session that survives restarts, enforces cost limits, and preserves all pre-write safety checks.
 
-- [ ] Đối chiếu `src/persistence/runStore.ts`, checkpointer và `src/server/recovery.ts`. Dùng checkpoint làm nguồn trạng thái thực thi, snapshot phục vụ UI. Lưu phiên bản graph, revision và ID của lần xử lý. Ghi checkpoint bền vững trước khi báo chờ hoặc xác nhận đã nhận câu trả lời. Khi khởi động, dựng lại snapshot nếu lệch. Thử nâng cấp trên bản sao DB cũ, giữ đường đọc run cũ.
-- [ ] Ghi nhận từng yêu cầu model trước khi gửi và lưu kết quả theo ID. Khi crash sau gửi nhưng chưa lưu kết quả, đánh dấu chưa xác định, chặn tự gửi lại và cho phép đối soát hoặc xác nhận thử lại trong hạn mức. Không cam kết tính phí đúng một lần nếu CLI thiếu cơ chế đối soát. Chỉ dùng lại conversation nếu còn đúng workspace và revision.
-- [ ] So sánh lại HEAD, context, project rules, phiên bản skill và phạm vi trước Resume. Khi có thay đổi liên quan, kiểm tra lại quyết định bị ảnh hưởng. Sau khi Worker từng ghi, giữ quy trình xem diff mới, xác nhận lại nếu diff đổi và chặn ngoài allowedFiles. Áp dụng cả ở `projectRules.ts` và `integration.ts` theo trách nhiệm hiện có.
-- [ ] Trong `src/server/runQueue.ts`, giữ vị trí của task đang chờ đối với workspace đó. Workspace khác vẫn chạy trong giới hạn đồng thời. Giữ quy tắc tạm dừng khi thất bại hoặc dừng task. Resume queue không tự trả lời câu hỏi.
-- [ ] Đưa `POST /api/epics/plan` trong `src/server.ts` và `src/server/epic.ts` qua cùng bước làm rõ cho bản nháp Epic có ID lưu bền. Giữ tương thích phản hồi Off, bổ sung trạng thái chờ và cập nhật client `postEpic` cho chế độ mới. Chốt đặc tả cha và duyệt phân rã trước khi xếp task con. Con kế thừa version cùng AC liên quan, chỉ hỏi phần riêng. Sửa cha phải chặn bản phân rã cũ chưa chạy và yêu cầu duyệt lại phần bị ảnh hưởng.
-- [ ] Lưu số lần kiểm tra local theo task và file, SHA, mã job và trạng thái CI cùng checkpoint. Kiểm tra lại khi Resume và trước tích hợp. Không để kết quả task con thay cho CI trên bản tích hợp Epic.
-- [ ] Lưu phase, hash test, baseline và nguồn câu trả lời cùng checkpoint. Dùng Meter hiện có cho mọi lời gọi kể cả subagent và các bước TDD, phân loại, sửa JSON lỗi và lập Epic. Kiểm tra hạn mức task và tổng Epic trước khi gửi, tránh hai task con dùng cùng phần ngân sách còn lại. Trong `src/observability/metrics.ts` và logger, tách số câu, số lượt model, iter, thời gian chờ người và thời gian máy. Chi phí thiếu dữ liệu để null. Lọc dữ liệu nhạy cảm khỏi log, export và trace. Xác định riêng dữ liệu CLI giữ ngoài SQLite.
+- [ ] Review `src/persistence/runStore.ts`, checkpointer, and `src/server/recovery.ts`. Use checkpoint as the execution source of truth and snapshots for UI. Store graph version, revision, and processing ID. Persist checkpoint durably before reporting waiting or acknowledging an answer. On startup, rebuild snapshots if out of sync. Test upgrading on a copy of an old DB; preserve the read path for old runs.
+- [ ] Record each model request before sending and persist the result by ID. On crash after send but before saving the result, mark as uncertain, block auto-resend, and allow reconciliation or explicit retry confirmation within budget. Do not promise exactly-once billing if the CLI lacks reconciliation. Reuse a conversation only if workspace and revision still match.
+- [ ] Re-compare HEAD, context, project rules, skill version, and scope before Resume. When relevant changes occur, re-check affected decisions. After Worker has written files, keep fresh-diff review, require re-confirmation if the diff changed, and block edits outside allowedFiles. Enforce in both `projectRules.ts` and `integration.ts` per existing responsibilities.
+- [ ] In `src/server/runQueue.ts`, keep a waiting task's slot for that workspace. Other workspaces continue within concurrency limits. Keep pause rules on failure or stop. Resume queue never auto-answers questions.
+- [ ] Route `POST /api/epics/plan` in `src/server.ts` and `src/server/epic.ts` through the same clarification step using a durably stored Epic draft ID. Keep Off response compatibility, add waiting status, and update client `postEpic` for the new mode. Lock the parent spec and approve breakdown before enqueuing child tasks. Children inherit version and relevant ACs and only ask child-specific questions. Editing the parent must block unstarted old breakdowns and require re-approval of affected parts.
+- [ ] Persist local check counts per task and file, SHA, job ID, and CI status with the checkpoint. Re-verify on Resume and before integration. Never let child-task results substitute for CI on the integrated Epic.
+- [ ] Persist phase, test hash, baseline, and answer origin with the checkpoint. Use the existing Meter for every call including subagent, TDD steps, classification, JSON-repair retries, and Epic planning. Check task and total Epic budgets before sending so two child tasks cannot spend the same remaining budget. In `src/observability/metrics.ts` and logger, separate question count, model calls, iterations, human wait time, and machine time. Keep missing costs as null. Scrub secrets from logs, exports, and traces. Separately identify data stored by the CLI outside SQLite.
 
-| Ca | Phép thử | Điều kiện đạt |
+| Case | Test | Pass criteria |
 |---|---|---|
-| 5A | Restart lúc chờ, vừa lưu đáp án, vừa nhận kết quả, snapshot cũ | Khôi phục đúng revision, không mất quyết định đã xác nhận, không gọi lại kết quả đã lưu |
-| 5B | Dừng tiến trình giữa lúc gửi AGY và ghi kết quả | Hiện lượt chưa xác định, không tự gửi lại hoặc báo chi phí bằng 0 |
-| 5C | Nâng cấp DB cũ, đổi rules hoặc HEAD, đổi file sau xem diff, sửa ngoài phạm vi | Run cũ dùng Off, kiểm tra lại phần bị tác động, diff cũ bị từ chối, vi phạm phạm vi vẫn bị chặn |
-| 5D | A1 chờ, A2 xếp hàng, B1 khác workspace, sau đó A1 thất bại | B1 có thể chạy, A2 chờ đến Resume queue hợp lệ, không tự duyệt A1 |
-| 5E | Epic cha hỏi, restart, duyệt, chạy hai con rồi sửa đặc tả cha | Không tạo con trùng, giữ AC và version, không chạy tiếp bản cũ chưa được duyệt lại |
-| 5F | Còn một lượt, hai con cùng gọi, lỗi parse và thử lại | Chỉ cấp tối đa một lượt, không vượt trần, tổng số lần gửi khớp bộ đếm giả lập |
-| 5G | Gắn chuỗi đánh dấu bí mật vào câu trả lời, kiểm tra log và export | Không lộ chuỗi trong log, trace, export hay thread khác |
-| 5H | Restart sau câu tự trả lời hoặc khi chờ CI, thay đổi test khi đang dừng | Không gọi trùng, kiểm tra lại nguồn và hash, không dùng RED cũ cho test mới |
-| 5I | Retry và restart sau lần chạy lại, nhận CI cũ | Không phát sinh lần thứ ba, từ chối SHA lệch |
+| 5A | Restart while waiting, right after saving answer, right after receiving result, and with stale snapshot | Restores right revision, never loses acknowledged decisions, never re-calls saved results |
+| 5B | Kill process between sending to AGY and writing result | Marks call uncertain; never auto-resends or reports cost as 0 |
+| 5C | Upgrade old DB, change rules or HEAD, edit file after diff view, out-of-scope edit | Old runs stay Off; affected parts re-checked; stale diff rejected; scope violation blocked |
+| 5D | A1 waiting, A2 queued, B1 different workspace, then A1 fails | B1 can run; A2 waits until valid Resume queue; A1 never auto-approved |
+| 5E | Parent Epic asks, restarts, approves, runs two children, then parent spec is edited | No duplicate children; ACs and version preserved; unapproved old breakdown blocked |
+| 5F | One turn left, two children call concurrently, parse error and retry | Grants at most one call; never exceeds cap; total sends match mock counter |
+| 5G | Plant secret marker in answer; inspect logs and exports | Marker never appears in logs, traces, exports, or other threads |
+| 5H | Restart after auto-answer or while awaiting CI; edit test while paused | No duplicate calls; sources and hash re-checked; old RED not reused for changed test |
+| 5I | Retry and restart after retry; receive stale CI | No third run spawned; mismatched SHA rejected |
 
-**Kiểm thử** — CI chạy nhóm `tests/server tests/graph tests/observability tests/verify` và bộ chung. Dùng SQLite tạm trên đĩa và restart tiến trình thật với adapter giả lập. Mở rộng các script Studio recovery, budget, rules và epic. Lưu bảng đối chiếu checkpoint, snapshot, ID lượt gọi và số dư trước/sau. Khi quay lui, ngừng tạo run mới có hỏi đáp, giữ DB cùng bản runtime đọc được các thread đã tạo.
+**Verification** — CI runs `tests/server tests/graph tests/observability tests/verify` and the shared suite. Use temporary on-disk SQLite and real process restarts with mock adapters. Extend Studio recovery, budget, rules, and epic scripts. Save reconciliation tables of checkpoints, snapshots, call IDs, and before/after budgets. On rollback, stop creating new clarification runs and keep the DB with a runtime capable of reading existing threads.
 
-## 6. Kiểm thử Chrome, đo chất lượng plan và phát hành
+## 6. Chrome Testing, Plan Quality Measurement, and Rollout
 
-**Đầu ra** là quyết định có đủ bằng chứng bật Auto cho workspace thí điểm hay cần điều chỉnh cách hỏi.
+**Deliverable:** a decision on whether evidence supports enabling Auto for a pilot workspace or whether questioning needs adjustment.
 
-- [ ] Trên CI, chạy lại từ DB sạch và DB nâng cấp trên Chrome. Thử task đơn và Epic từ tạo yêu cầu đến duyệt cuối. Ghi nhận cả nhánh bị chặn. Chạy Dry-run trước để kiểm tra luồng, sau đó mới dùng AGY thật với phạm vi và ngân sách được cấp.
-- [ ] Chuẩn bị trước 12 task đề xuất, gồm 4 task rõ, 4 task mơ hồ và 4 task tác động lớn như đổi quyền hoặc di chuyển dữ liệu. Mỗi task có repo tại commit cố định, yêu cầu ban đầu, danh sách quyết định bắt buộc, câu trả lời chuẩn, AC và giới hạn phạm vi. Khóa bộ đáp án ngoài context của model.
-- [ ] So sánh cùng task trên Off, Auto và Always trong phiên độc lập, đảo thứ tự, giữ nguyên model, effort, context ban đầu và trần chi phí. Tổng cộng 36 lượt lập plan nếu chạy đủ, mỗi lượt có thể gọi model nhiều lần. Chỉ cung cấp câu trả lời chuẩn khi câu được chuyển lên người dùng đúng vấn đề. Subagent chỉ thấy nguồn được phép, không thấy đáp án ẩn. Đo riêng chi phí hỏi đáp. Không chạy Worker thật chỉ để chấm plan.
-- [ ] Ẩn nhãn chế độ khi chấm. Chấm từng AC theo đáp án độc lập, chỉ tính đạt khi plan mô tả đúng hành vi và cách kiểm chứng. Tính tỷ lệ đạt từng task rồi lấy trung bình theo nhóm. Plan lỗi hoặc không tạo được tính 0, ghi riêng các lần chủ động dừng an toàn. Đếm blocker bị bỏ qua, câu thừa, quyết định trái đáp án, thời gian máy, thời gian chờ và chi phí theo task.
-- [ ] Chốt ngưỡng trước khi chạy thật. Các ngưỡng dưới đây là đề xuất cho thí điểm. Nếu Off đã gần trần, báo chênh lệch thực tế và xem lại thiết kế phép đo trước lần đánh giá mới. Không thay ngưỡng sau khi thấy kết quả để công nhận đạt.
+- [ ] On CI, rerun from both a clean DB and an upgraded DB in Chrome. Test single tasks and Epics from creation to final approval. Record blocked branches too. Run Dry-run first to verify flow, then use real AGY within approved scope and budget.
+- [ ] Prepare 12 proposed tasks in advance: 4 clear, 4 ambiguous, and 4 high-impact tasks such as permission changes or data migrations. Each task includes a repo at a pinned commit, initial prompt, required decisions, gold answers, ACs, and scope limits. Keep the answer key outside model context.
+- [ ] Compare the same task on Off, Auto, and Always in isolated sessions with rotated order, identical model, effort, initial context, and cost cap. That totals 36 planning runs if all execute; each run may invoke models multiple times. Supply gold answers only when a question matching that issue is escalated to the user. The subagent sees only allowed sources, never the hidden key. Measure clarification cost separately. Do not run a real Worker just to score plans.
+- [ ] Hide mode labels while scoring. Grade each AC against the independent answer key; count pass only when the plan specifies both correct behavior and verification method. Compute per-task pass rate, then average per group. Failed or unproduced plans score 0; report intentional safe stops separately. Count missed blockers, redundant questions, answers contradicting the key, machine time, wait time, and per-task cost.
+- [ ] Lock thresholds before running live probes. The thresholds below are pilot proposals. If Off is already near the ceiling, report actual deltas and review the study design before running again. Do not lower thresholds after seeing results to declare a pass.
 
-| Ca | Phép thử | Điều kiện đạt |
+| Case | Test | Pass criteria |
 |---|---|---|
-| 6A | Chrome từ tạo task, hỏi, sửa, duyệt, Verify, duyệt cuối | Kịch bản thành công đến DONE, AC truy được nguồn và bằng chứng, không còn lỗi UI chặn thao tác |
-| 6B | Max 1 iter, Retry +1 iter, queue, restart, diff cũ, ngoài phạm vi, Epic | Toàn bộ hồi quy đạt, không có Worker chạy khi thiếu quyết định bắt buộc |
-| 6C | 4 task rõ | Auto không hỏi thừa trên cả 4 task, độ phủ AC trung bình không giảm so với Off |
-| 6D | 8 task mơ hồ hoặc tác động lớn | Auto đạt ít nhất 90% AC trung bình và tăng ít nhất 10 điểm phần trăm so với Off trên nhóm gộp |
-| 6E | Đối chiếu quyết định, quyền và chi phí | Auto và Always không bỏ qua blocker bắt buộc, không cấp thêm quyền, không vượt hạn mức, không có lượt chưa đối soát |
-| 6F | Tắt tính năng khi đang có run chờ, sau đó bật lại | Run mới dùng Off khi tắt, run cũ vẫn tiếp tục đúng phiên bản, không mất lịch sử hay tự gửi lại |
-| 6G | Chấm câu tự trả lời theo đáp án ẩn và đo số câu phải chuyển cho người | Không tự chốt sai quyết định bắt buộc, báo riêng số câu đúng, sai, chuyển tiếp và chi phí |
-| 6H | Chrome với repo mẫu có bug thật, verifier chạy test thật và Worker mô phỏng | CI có log RED đúng lỗi, GREEN cùng test và Verify đạt trong Max 1 iter |
-| 6I | CI chưa chạy, lỗi thiếu log, có assertion, bản sửa xanh | Chờ đúng trạng thái, chỉ sửa lỗi có bằng chứng và chỉ cho duyệt cuối khi CI mới đạt |
+| 6A | Chrome from task creation, Q&A, edit, approve, Verify, final approval | Reaches DONE; ACs trace to sources and evidence; no blocking UI errors |
+| 6B | Max 1 iter, Retry +1 iter, queue, restart, stale diff, out-of-scope, Epic | All regressions pass; Worker never runs while required decisions are missing |
+| 6C | 4 clear tasks | Auto asks zero redundant questions on all 4; average AC coverage does not drop vs Off |
+| 6D | 8 ambiguous or high-impact tasks | Auto achieves at least 90% average AC coverage and improves by at least 10 percentage points over Off on the combined group |
+| 6E | Audit decisions, permissions, and cost | Auto and Always miss no required blockers, grant no extra permissions, exceed no limits, and leave no unreconciled calls |
+| 6F | Disable feature while runs are paused, then re-enable | New runs use Off while disabled; existing runs resume at the right version with no lost history or auto-resend |
+| 6G | Score auto-answers against hidden key and measure escalations | Never auto-locks a wrong required decision; report correct, wrong, escalated counts and cost separately |
+| 6H | Chrome with a sample repo containing a real bug, real verifier tests, and mock Worker | CI records expected RED log, GREEN on same test, and passing Verify within Max 1 iter |
+| 6I | CI not yet run, failed without log, failed with assertion, green fix | Waits in the right state; only fixes with evidence; enables final approval only when new CI passes |
 
-**Kiểm thử** — CI chạy bộ chung, toàn bộ ca 1A–5I liên quan và bảng đối chứng thật. Lưu báo cáo theo task kèm chênh lệch từng cặp, trung vị số câu, thời gian và chi phí, các lần lỗi cùng nguyên nhân. Mẫu nhỏ chỉ hỗ trợ quyết định thí điểm. Mock không chứng minh chất lượng của AGY. Thiếu dữ liệu thật thì ghi chưa nghiệm thu và giữ Off.
+**Verification** — CI runs the shared suite, all relevant 1A–5I cases, and the real comparison table. Save per-task reports with paired deltas, median question count, time and cost, and failures with causes. A small sample only informs a pilot decision. Mocks do not prove AGY quality. Without real data, mark unaccepted and keep Off.
 
-### Phát hành và quay lui
+### Rollout and Rollback
 
-Sau khi cả sáu giai đoạn đạt, bật Auto cho một workspace thí điểm. Theo dõi blocker bị bỏ sót, yêu cầu sửa plan, câu hỏi thừa, lỗi phục hồi và chi phí. Nếu có ghi sai phạm vi, mất câu trả lời, gọi trùng ngoài ý muốn hoặc vượt ngân sách, dừng cấp lượt mới bị ảnh hưởng, giữ checkpoint để đối soát và chuyển run mới về Off. Chỉ mở rộng khi các lỗi đã được tái hiện, sửa và kiểm thử lại.
+Once all six phases pass, enable Auto for one pilot workspace. Monitor missed blockers, plan revisions, redundant questions, recovery errors, and cost. If any out-of-scope write, lost answer, unintended duplicate call, or budget overrun occurs, stop issuing affected new turns, preserve checkpoints for reconciliation, and switch new runs back to Off. Expand only after issues are reproduced, fixed, and re-tested.
 
-### Mẫu biên bản dùng sau mỗi giai đoạn
+### Sign-off Template Used After Each Phase
 
-| Mục | Nội dung cần ghi |
+| Field | What to record |
 |---|---|
-| Mốc kiểm tra | Giai đoạn, ngày, commit, runtime, phiên bản CLI và skill, chế độ mock hoặc thật |
-| Kết quả | Từng mã ca, mong đợi, thực tế, đạt hoặc chưa đạt, đường dẫn bằng chứng đã lọc |
-| Hồi quy | SHA, liên kết job CI, ngoại lệ local và số lần thử, lệnh đã chạy, tổng số đạt, lỗi, bỏ qua và khác biệt so với mốc trước |
-| Chi phí | Số câu, lượt model, lần thử lại, iter, chi phí đã biết và lượt chưa đối soát |
-| Quyết định | Đạt và chuyển tiếp hoặc dừng tại giai đoạn hiện tại, lý do, việc cần sửa, kết quả chạy lại |
-
+| Checkpoint | Phase, date, commit, runtime, CLI and skill versions, mock or real mode |
+| Results | Each case ID, expected, actual, pass or fail, sanitized evidence path |
+| Regression | SHA, CI job link, local exceptions and retry count, commands run, totals passed/failed/skipped, and delta vs prior baseline |
+| Cost | Question count, model calls, retries, iterations, known cost, and unreconciled calls |
+| Decision | Pass and advance or stop at current phase, rationale, fixes needed, re-run results |

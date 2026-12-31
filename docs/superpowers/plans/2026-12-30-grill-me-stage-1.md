@@ -1,26 +1,26 @@
-# Biên bản giai đoạn 1 · 30/12/2026
+# Stage 1 Report · 30/12/2026
 
-**Đạt 1A–1F sau đối chiếu độc lập.** CI ad79778 đạt 5/5 job. Chuyển sang giai đoạn 2. Không chạy lại AGY.
+**Passed 1A–1F after independent reconciliation.** CI ad79778 passed 5/5 jobs. Proceed to Stage 2. Do not rerun AGY.
 
-## Mốc đối chiếu
+## Baseline & Reference
 
-- Repo `huuduy117/agy-codex-langgraph`, nhánh `main`, mốc ban đầu `6d1576c`. Máy phát triển dùng Node 26.14.0, Git 2.56.1.windows.1. CI dùng Node 22.
-- [Verification 400f099](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52676667471) đạt 5 job sau khi chạy lại job lint gặp ECONNRESET. Đã sửa lỗi theo log các lần trước về đường dẫn Linux, fixture checkpoint phụ thuộc repo, ID của React Flow, nhãn biểu mẫu, hook, kiểu tham số, gói format và xử lý lỗi trong probe.
-- [Probe thật trên 400f099](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52676684775/job/163020601820) kết thúc đỏ với `unconfirmed_skill` sau khi 9 tiến trình AGY đều thoát 0. Không đổi kết luận lịch sử của GitHub. Output NDJSON chỉ có init, step_update và result. Bằng chứng CLI độc lập là dòng printmode.go từ log runner, đối chiếu qua 16 ký tự đầu SHA-256 của cascade_id với conversation_id trong từng lượt. Không dùng lời model tự nhận.
-- [Đối chiếu CI trên ad79778](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52786692650) dùng `tests/adapters/grill-job.txt` và `tests/adapters/grill-print-mode.json` đã lọc. Kiểm tra trực tiếp 9 bản ghi của đợt chạy thật. Không phát lại prompt. Nhánh ghi log bằng `--log-file` cho các lần probe sau chưa chạy thật.
-- Đã sử dụng 9/9 lượt, AGY 1.6.5 tích hợp sẵn, model và effort mặc định. Không có dữ liệu chi phí. Không chạy test, lint, compiler, build hoặc Chrome local. Runner Windows tạm thời đã tự gỡ đăng ký.
+- Repo `huuduy117/agy-codex-langgraph`, branch `main`, initial baseline `6d1576c`. Dev machine runs Node 26.14.0, Git 2.56.1.windows.1. CI runs Node 22.
+- [Verification 400f099](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52676667471) passed 5 jobs after rerunning the lint job that hit ECONNRESET. Fixed errors from prior logs regarding Linux paths, repo-dependent checkpoint fixtures, React Flow IDs, form labels, hooks, parameter types, formatting package, and probe error handling.
+- [Live probe on 400f099](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52676684775/job/163020601820) ended red with `unconfirmed_skill` after all 9 AGY processes exited 0. The historical GitHub conclusion is unchanged. NDJSON output only contained init, step_update, and result. Independent CLI evidence is the printmode.go line from the runner log, matched via the first 16 characters of the SHA-256 of cascade_id against conversation_id for each turn. Model self-reporting is not used.
+- [CI reconciliation on ad79778](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52786692650) uses the filtered `tests/adapters/grill-job.txt` and `tests/adapters/grill-print-mode.json`. Directly checked all 9 records from the live run. No prompts were replayed. The `--log-file` logging branch for future probes has not been run live yet.
+- Used 9/9 turns, built-in AGY 1.6.5, default model and effort. No cost data available. No local tests, lint, compiler, build, or Chrome were run. The temporary Windows runner has unregistered itself.
 
-## Đối chiếu
+## Reconciliation
 
-| Ca | Bằng chứng |
+| Case | Evidence |
 |---|---|
-| 1A | 7 lượt mở rộng `grill-me` nguồn system. 3 cặp trực tiếp, stream-json, stream-json có schema. Câu sau khác câu trước và ghi nhận đúng ý nghĩa lựa chọn A. Lượt 9 khôi phục đúng phiên của lượt 7. |
-| 1B | Fixture CI kiểm tra timeout, hủy, thiếu lệnh, từ chối, output sai. Khi lỗi dừng và đối chiếu thay đổi workspace. |
-| 1C | 2 repo tạm, marker khác nhau, dữ liệu có /other. Chỉ một lệnh hệ thống được mở rộng mỗi lượt hỏi. HEAD, index, file tracked và untracked được kiểm tra sau mỗi lần gọi, không có workspace_changed hoặc cross_workspace. |
-| 1D | CI kiểm tra cờ tắt ở Planner, Reviewer và phiên đọc. Chỉ phiên hỏi truyền lệnh cố định. |
-| 1E | Hai lượt reader tắt slash command, mỗi lượt đọc đúng marker và file, không suy đoán retention, trả needs_user. |
-| 1F | 5 job trên push, cấu hình cả pull_request. Trigger PR chưa được chạy riêng. |
+| 1A | 7 turns expanded the system-source `grill-me` skill. 3 pairs: direct, stream-json, and stream-json with schema. Each follow-up question differs from the previous one and correctly records the meaning of choice A. Turn 9 resumes the session from turn 7 correctly. |
+| 1B | CI fixtures verify timeout, cancellation, missing command, rejection, and invalid output. On error, execution stops and workspace changes are checked. |
+| 1C | 2 temporary repos, distinct markers, data containing /other. Only one system command was expanded per question turn. HEAD, index, tracked, and untracked files were checked after each call with no workspace_changed or cross_workspace. |
+| 1D | CI verifies the disabled flag on Planner, Reviewer, and reader sessions. Only the interview session passes the fixed command. |
+| 1E | Two reader turns with slash commands disabled; each turn reads the correct marker and file, does not speculate about retention, and returns needs_user. |
+| 1F | 5 jobs on push, also configured for pull_request. The PR trigger has not been run separately. |
 
-## Giao thức
+## Protocol
 
-Chọn stream-json kèm schema, gửi lại lịch sử có cấu trúc để không phụ thuộc phiên gần nhất. Có thể phục hồi bằng ID gắn đúng thread và repo. Không dùng `--continue`. Chỉ công nhận sự kiện mở rộng hệ thống có nguồn từ CLI. Lỗi `unconfirmed_skill` chỉ xảy ra sau các kiểm tra dữ liệu, cách ly và nối phiên trong `matrix`. Phép đối chiếu độc lập xử lý đúng phần bằng chứng còn thiếu.
+Use stream-json with schema and resend structured history so it does not depend on the latest session. Can recover using an ID bound to the exact thread and repo. Do not use `--continue`. Only recognize system expansion events sourced from the CLI. The `unconfirmed_skill` error occurs only after the data, isolation, and session-resume checks in `matrix`. Independent reconciliation covered the missing evidence.

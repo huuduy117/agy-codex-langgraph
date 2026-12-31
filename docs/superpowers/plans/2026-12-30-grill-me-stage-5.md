@@ -1,23 +1,23 @@
-# Biên bản giai đoạn 5 · SQLite, ngân sách và Epic
+# Stage 5 Report · SQLite, Budget, and Epic
 
-Áp dụng cho Studio, một coordinator giữ khóa SQLite. Các bài thử dùng Git và SQLite tạm, adapter mô phỏng. Không mở DB người dùng. [Bản đầu](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52799600911) qua 156 kiểm thử và Chrome. [Bản mở rộng](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52800043792) thêm hai ca SQLite.
+Applies to Studio, with a single coordinator holding the SQLite lock. Tests use temporary Git and SQLite databases with mock adapters. The user's DB is never opened. [Initial run](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52799600911) passed 156 tests and Chrome. [Extended run](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52800043792) added two SQLite cases.
 
-| Ca | Trước | Sau và điều kiện kiểm tra |
+| Case | Before | After and verification condition |
 |---|---|---|
-| 5A | Snapshot mất state và câu đang chờ. Planner đã ghi kết quả nhưng bước graph lỗi trước checkpoint. | Khôi phục đúng ID và revision từ checkpoint. Khóa kết quả theo thread, namespace của bước và hash request. Tổng số lần gửi Planner qua hai lần mở DB bằng 1. |
-| 5B | Dừng process trong adapter Planner sau khi ghi attempt ID. | Sau restart vẫn 1 call, 1 incomplete, chi phí null. Thiếu xác nhận ID trả 409. Sau xác nhận thành 2 call với ID riêng. Worker bị dừng cũng cần duyệt diff. |
-| 5C | Bản sao DB thiếu bảng kết quả và run thiếu version. Đổi HEAD, rules, sửa file sau preview và ngoài phạm vi. | Run cũ giữ Off dù mặc định mới là Always. Chặn nguồn cũ, diff cũ hoặc sai phạm vi. Sau khi sửa đúng phạm vi phải xem lại diff. |
-| 5D | A1 chờ, A2 cùng workspace, B1 khác workspace. | B1 hoàn tất, A2 vẫn chờ sau restart và khi A1 thất bại. Hai yêu cầu Resume queue chỉ một được nhận. |
-| 5E | Epic cha chờ rồi restart. | Giữ ID câu, duyệt phân rã trước khi tạo con. Gửi lại không tạo trùng. Con nhận revision và AC được phân công. Đổi cha bằng cách lưu trữ bản cũ, hủy phần chưa chạy và duyệt lại bản mới. Không tự hoàn tác commit đã tích hợp. |
-| 5F | Hai con cùng xin lượt cuối và thử lại sau lỗi schema. | Cấp 1/1. Ca lỗi schema riêng tính 2/2. Hạn mức nhóm gồm cha, con và lần thay thế. Không suy ra giá khi thiếu dữ liệu. |
-| 5G | Đáp án gắn marker. | Không thấy marker trong log bước hoặc báo cáo usage. Từ chối phỏng vấn khi bật biến tracing ngoài. |
-| 5H | SQLite đang chờ CI, sửa file test. | Giữ version và hash qua restart. Chặn bằng chứng cũ, không phát sinh lượt Worker mới. |
-| 5I | Lần chạy file thứ hai đã được ghi. | Mở lại DB vẫn chặn lần ba. Từ chối commit khác tree. CI Epic yêu cầu URL job riêng cùng SHA tích hợp. |
+| 5A | Snapshot lost state and pending question. Planner saved result, but graph step failed before checkpoint. | Restore exact ID and revision from checkpoint. Key result by thread, step namespace, and request hash. Total Planner sends across two DB opens equals 1. |
+| 5B | Process stopped inside Planner adapter after recording attempt ID. | After restart: still 1 call, 1 incomplete, cost null. Missing ID confirmation returns 409. After confirmation: 2 calls with distinct IDs. Stopped worker also requires diff review. |
+| 5C | DB copy missing results table and run missing version. Changed HEAD, rules, modified file after preview, and out-of-scope edits. | Legacy runs stay Off even when the new default is Always. Block stale sources, stale diffs, or out-of-scope changes. After fixing scope, diff must be reviewed again. |
+| 5D | A1 waiting, A2 same workspace, B1 different workspace. | B1 completes; A2 stays waiting after restart and when A1 fails. Of two Resume queue requests, only one is accepted. |
+| 5E | Parent Epic waits then restarts. | Preserve question ID; approve decomposition before creating children. Resubmission does not create duplicates. Children receive assigned revision and ACs. Changing the parent archives the old version, cancels unstarted work, and requires re-approval of the new version. Does not automatically revert integrated commits. |
+| 5F | Two children request the last turn concurrently, plus a schema-error retry. | Grants 1/1. Separate schema-error case counts 2/2. Group quota covers parent, children, and replacements. Does not infer cost when data is missing. |
+| 5G | Answers tagged with a marker. | Marker does not appear in step logs or usage reports. Rejects interviews when external tracing env vars are enabled. |
+| 5H | SQLite waiting for CI; test file is modified. | Preserve version and hash across restart. Block stale evidence and do not spawn a new Worker turn. |
+| 5I | Second run of the file is already recorded. | Reopening DB still blocks a third run. Reject commits with a different tree. Epic CI requires a dedicated job URL and the integration SHA. |
 
-## Giới hạn vận hành
+## Operational Limitations
 
-Snapshot chi tiết, checkpoint và bảng kết quả có thể chứa nội dung riêng tư. Chỉ sử dụng Studio trên máy tin cậy. Giới hạn quyền đọc DB và bản sao lưu. API báo cáo chỉ xuất số liệu. AGY và Codex có thể giữ lịch sử phiên cùng log trong profile riêng, ngoài phạm vi dọn SQLite. Dấu nhận diện skill hệ thống dựa trên bản cài CLI, kích thước và mốc sửa file, không phát hiện được thay đổi phía nhà cung cấp giữ nguyên binary. Chi phí chưa đối soát giữ null. Người vận hành tự kiểm tra URL job, kết quả và SHA trước khi xác nhận. Không cam kết thanh toán đúng một lần.
+Detailed snapshots, checkpoints, and result tables may contain private content. Use Studio only on trusted machines. Restrict read permissions on the DB and backups. Reporting APIs export metrics only. AGY and Codex may retain session history and logs in their own profiles, outside SQLite cleanup scope. System skill fingerprinting relies on CLI installation, file size, and mtime, and cannot detect provider-side changes that keep the binary identical. Unreconciled costs remain null. Operators must verify job URLs, results, and SHAs before confirming. Exactly-once billing is not guaranteed.
 
-Khi quay lui, đặt mặc định Off cho run mới, lưu bản sao DB khi đã đóng server và giữ runtime đọc được graph v2 cho các phiên đang chờ.
+To roll back, set the default to Off for new runs, back up the DB with the server stopped, and keep a runtime capable of reading graph v2 for paused sessions.
 
-Đã xử lý hai lỗi trong Chrome khi restart dùng lại kết nối đã đóng và khi duyệt đồng thời cùng phiên bản trả về 409. Đạt 5A–5I theo [CI ab5611b](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52801002224), 5/5 job, 159 kiểm thử và Chrome. Chuyển giai đoạn 6.
+Fixed two Chrome errors where restart reused a closed connection and concurrent approval of the same version returned 409. Passed 5A–5I per [CI ab5611b](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52801002224), 5/5 jobs, 159 tests, and Chrome. Proceed to Stage 6.
