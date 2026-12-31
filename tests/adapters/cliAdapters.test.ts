@@ -249,6 +249,65 @@ describe("AgyCliAdapter", () => {
       expect.arrayContaining(["--model", "gemini-helium", "--effort", "medium"])
     );
   });
+
+  it("includes provable-defect, edge-case, mutation, and anti-workaround rules in review prompt", async () => {
+    let capturedPrompt = "";
+    const adapter = new AgyCliAdapter(
+      { bin: "agy", timeoutMs: 10_000 },
+      async (opts) => {
+        const payload = JSON.parse(opts.stdin!.trim()) as {
+          message: { content: string };
+        };
+        capturedPrompt = payload.message.content;
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            status: "SUCCESS",
+            structured_output: {
+              decision: "APPROVE",
+              issues: [],
+              instructions: "Verified",
+            },
+          }),
+          stderr: "",
+          timedOut: false,
+          aborted: false,
+          durationMs: 5,
+        };
+      }
+    );
+
+    await adapter.review({
+      task: "Fix parser",
+      repoPath: "C:\\fake\\repo",
+      plan: {
+        steps: ["Fix parser"],
+        allowedFiles: ["src/parser.ts"],
+        acceptanceCriteria: ["Rejects empty input"],
+      },
+      diff: "+if (!input) return null;",
+      verifyResult: {
+        passed: true,
+        exitCode: 0,
+        summary: "ok",
+        rawErrorTail: "",
+        outOfScopeFiles: [],
+      },
+      codexResult: null,
+      iteration: 1,
+      maxIterations: 3,
+    });
+
+    expect(capturedPrompt).toMatch(/file:line/i);
+    expect(capturedPrompt).toMatch(/style\/naming\/taste/i);
+    expect(capturedPrompt).toMatch(/Project references/);
+    expect(capturedPrompt).toMatch(/empty\/large input/i);
+    expect(capturedPrompt).toMatch(/concurrent/i);
+    expect(capturedPrompt).toMatch(/legacy data/i);
+    expect(capturedPrompt).toMatch(/still pass with the bug restored|weakened/i);
+    expect(capturedPrompt).toMatch(/workaround/i);
+    expect(capturedPrompt).toMatch(/duplicated pattern/i);
+  });
 });
 
 describe("CodexCliAdapter", () => {
@@ -471,6 +530,54 @@ describe("CodexCliAdapter", () => {
     expect(retryArgs).not.toContain("--dangerously-bypass-approvals-and-sandbox");
     expect(retryArgs).toContain("--profile");
     expect(retryArgs).toContain("ci");
+  });
+
+  it("includes pattern-reuse and anti-workaround rules on attempt 0 only, keeping schema retry read-only", async () => {
+    const prompts: string[] = [];
+    const runner = async (opts: SubprocessOptions): Promise<SubprocessResult> => {
+      prompts.push(opts.stdin ?? "");
+      const outFile = opts.args[opts.args.indexOf("-o") + 1]!;
+      if (prompts.length === 1) {
+        await writeFile(outFile, "not json", "utf8");
+      } else {
+        await writeFile(
+          outFile,
+          JSON.stringify({
+            status: "COMPLETED",
+            summary: "Fixed",
+            modifiedFiles: ["src/a.ts"],
+          }),
+          "utf8"
+        );
+      }
+      return {
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 5,
+      };
+    };
+
+    const adapter = new CodexCliAdapter(
+      { bin: "codex", sandbox: "workspace-write", approveForMe: false, timeoutMs: 10_000 },
+      runner
+    );
+    await adapter.execute({
+      task: "Fix bug",
+      repoPath: "C:\\fake\\repo",
+      plan: { steps: ["Fix"], allowedFiles: ["src/a.ts"], acceptanceCriteria: ["Passes"] },
+      iteration: 1,
+    });
+
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toMatch(/extend existing repository patterns/i);
+    expect(prompts[0]).toMatch(/workaround/i);
+    expect(prompts[0]).toMatch(/fake data/i);
+    expect(prompts[0]).toMatch(/weakened tests/i);
+    expect(prompts[1]).toContain("SCHEMA REPAIR MODE (READ-ONLY SANDBOX)");
+    expect(prompts[1]).not.toMatch(/extend existing repository patterns/i);
   });
 });
 

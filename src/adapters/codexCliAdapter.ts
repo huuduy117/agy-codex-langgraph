@@ -58,6 +58,8 @@ function buildCodexPrompt(
     "- You may ONLY create, edit, or delete files explicitly listed in ALLOWED FILES below.",
     "- Do NOT expand scope or touch any file outside ALLOWED FILES.",
     "- Do NOT run git commit or modify git HEAD.",
+    "- Extend existing repository patterns instead of adding a second implementation for the same behavior.",
+    "- Fix root causes directly; do not add workarounds, fake data, or weakened tests.",
     "- Finish by returning ONLY a JSON object matching the output schema (`status`, `summary`, `modifiedFiles`).",
     "",
     "=== TASK ===",
