@@ -63,4 +63,23 @@ describe("env config", () => {
     expect(cfg.codexModel).toBeUndefined();
     expect(cfg.codexEffort).toBeUndefined();
   });
+
+  it("parses valid STUDIO_MODEL_TIERS JSON and rejects unknown tier keys", () => {
+    const cfg = loadEnvConfig({
+      STUDIO_MODEL_TIERS: JSON.stringify({
+        mechanical: { codexWorker: { model: "gpt-5-codex", effort: "low" } },
+      }),
+    });
+    expect(cfg.modelTiers).toEqual({
+      mechanical: { codexWorker: { model: "gpt-5-codex", effort: "low" } },
+    });
+
+    expect(() =>
+      loadEnvConfig({
+        STUDIO_MODEL_TIERS: JSON.stringify({
+          ultra: { codexWorker: { model: "x" } },
+        }),
+      })
+    ).toThrow();
+  });
 });

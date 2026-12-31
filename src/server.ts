@@ -46,6 +46,11 @@ import type { HumanEscalationInterruptPayload } from "./nodes/humanEscalationNod
 import type { PlanApprovalInterruptPayload } from "./nodes/humanPlanGateNode.js";
 import type { StepLogEvent, WorkflowLogger } from "./observability/logger.js";
 import {
+  resolveTierAgentConfigs,
+  TaskTierSchema,
+  type TaskTier,
+} from "./config/modelTiers.js";
+import {
   createModelCatalogService,
   RunAgentConfigsSchema,
   type RunAgentConfigs,
@@ -132,6 +137,7 @@ export interface RunSnapshot {
   codexSandbox: CodexSandboxMode;
   agentTimeoutMs: number;
   verifyCommands: string[];
+  tier?: TaskTier;
   agentConfigs: ResolvedRunAgentConfigs;
   runStatus: RunLifecycleStatus;
   activeNode: string | null;
@@ -182,6 +188,7 @@ const CreateRunRequestSchema = z.object({
   codexSandbox: CodexSandboxSchema.optional(),
   agentTimeoutMs: z.number().int().min(10_000).max(1_800_000).optional(),
   verifyCommands: z.array(z.string().trim().min(1)).max(12).optional(),
+  tier: TaskTierSchema.optional(),
   agentConfigs: RunAgentConfigsSchema.optional(),
 });
 
@@ -230,20 +237,26 @@ function delayWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
 
 function resolveRunAgentConfigs(
   envConfig: EnvConfig,
-  overrides?: RunAgentConfigs
+  overrides?: RunAgentConfigs,
+  tier?: TaskTier
 ): ResolvedRunAgentConfigs {
+  const effective = resolveTierAgentConfigs(
+    tier,
+    overrides,
+    envConfig.modelTiers
+  );
   return {
     agyPlanner: {
-      model: overrides?.agyPlanner?.model ?? envConfig.agyModel ?? null,
-      effort: overrides?.agyPlanner?.effort ?? envConfig.agyEffort ?? null,
+      model: effective.agyPlanner?.model ?? envConfig.agyModel ?? null,
+      effort: effective.agyPlanner?.effort ?? envConfig.agyEffort ?? null,
     },
     codexWorker: {
-      model: overrides?.codexWorker?.model ?? envConfig.codexModel ?? null,
-      effort: overrides?.codexWorker?.effort ?? envConfig.codexEffort ?? null,
+      model: effective.codexWorker?.model ?? envConfig.codexModel ?? null,
+      effort: effective.codexWorker?.effort ?? envConfig.codexEffort ?? null,
     },
     agyReviewer: {
-      model: overrides?.agyReviewer?.model ?? envConfig.agyModel ?? null,
-      effort: overrides?.agyReviewer?.effort ?? envConfig.agyEffort ?? null,
+      model: effective.agyReviewer?.model ?? envConfig.agyModel ?? null,
+      effort: effective.agyReviewer?.effort ?? envConfig.agyEffort ?? null,
     },
   };
 }
@@ -1019,7 +1032,8 @@ export async function createWorkflowServer(
             : envConfig.verifyCommands;
         const resolvedAgentConfigs = resolveRunAgentConfigs(
           envConfig,
-          params.agentConfigs
+          params.agentConfigs,
+          params.tier
         );
         const stepDelayMs = params.dryRun
           ? (params.stepDelayMs ?? defaultStepDelayMs)
@@ -1069,6 +1083,7 @@ export async function createWorkflowServer(
           codexSandbox,
           agentTimeoutMs,
           verifyCommands,
+          tier: params.tier,
           agentConfigs: resolvedAgentConfigs,
           stepDelayMs,
           runStatus: "queued",
@@ -1100,7 +1115,17 @@ export async function createWorkflowServer(
                draft.proposal.criteria.some(ac=>!params.epic!.criteria.includes(ac)))
               return sendJson(res,409,{error:"Stale Epic or missing parent criteria. Review the draft again."});
           }
-          const runs=expandEpic(snapshot,params.epic,target);
+          const runs = expandEpic(
+            snapshot,
+            params.epic,
+            target,
+            (taskTier) =>
+              resolveRunAgentConfigs(
+                envConfig,
+                params.agentConfigs,
+                taskTier ?? params.tier
+              )
+          );
           if(parent){
             try{await checkResume(sessions.get(parent.threadId)!.snapshot);}
             catch(error){return sendJson(res,409,{error:String(error)});}

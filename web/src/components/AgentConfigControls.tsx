@@ -19,6 +19,7 @@ import type {
   HealthInfo,
   ModelCatalog,
   RuntimeSettingsDraft,
+  TaskTier,
 } from "../types";
 
 export const DEFAULT_EFFORT_OPTIONS: EffortLevel[] = [
@@ -395,11 +396,19 @@ interface AgentConfigModalProps {
   catalog: ModelCatalog | null;
   refreshing: boolean;
   onChangeAgent: (key: AgentKey, patch: Partial<AgentSettingDraft>) => void;
+  onApplyTier?: (tier: TaskTier) => void;
   onChangeRuntime: (patch: Partial<RuntimeSettingsDraft>) => void;
   onResetAll: () => void;
   onRefreshModels: () => void;
   onClose: () => void;
 }
+
+const TASK_TIER_LABELS: Array<{ id: TaskTier; label: string }> = [
+  { id: "mechanical", label: "Mechanical" },
+  { id: "normal", label: "Normal" },
+  { id: "hard", label: "Hard" },
+  { id: "critical", label: "Critical" },
+];
 
 export function AgentConfigModal({
   open,
@@ -409,6 +418,7 @@ export function AgentConfigModal({
   catalog,
   refreshing,
   onChangeAgent,
+  onApplyTier,
   onChangeRuntime,
   onResetAll,
   onRefreshModels,
@@ -489,6 +499,30 @@ export function AgentConfigModal({
               </strong>
             </span>
           </div>
+
+          {catalog?.tiers && onApplyTier ? (
+            <div className="agent-cfg-card compact" data-testid="cost-tier-presets">
+              <div className="agent-cfg-head">
+                <div className="agent-cfg-title-row">
+                  <Sparkles size={13} strokeWidth={1.7} color="var(--accent)" />
+                  <div className="agent-cfg-title">Cost tier preset</div>
+                </div>
+                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                  {TASK_TIER_LABELS.map((tier) => (
+                    <button
+                      key={tier.id}
+                      type="button"
+                      className="btn"
+                      style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+                      onClick={() => onApplyTier(tier.id)}
+                    >
+                      {tier.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           <SingleAgentConfigEditor
             agentKey="agyPlanner"

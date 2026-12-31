@@ -1,4 +1,9 @@
 import type { CodexSandboxMode, EnvConfig } from "../config/env.js";
+import {
+  resolveTierAgentConfigs,
+  type TaskTier,
+  type TierTable,
+} from "../config/modelTiers.js";
 import { DeterministicVerifier } from "../verify/verifier.js";
 import { AgyCliAdapter } from "./agyCliAdapter.js";
 import { CodexCliAdapter } from "./codexCliAdapter.js";
@@ -23,6 +28,8 @@ export interface CreateAdaptersOptions {
   scenario?: DryRunScenario;
   realVerifier?: Verifier;
   agentConfigs?: PerAgentOverrides;
+  tier?: TaskTier;
+  modelTiers?: TierTable;
   codexSandbox?: CodexSandboxMode;
   agentTimeoutMs?: number;
   runner?: SubprocessRunnerFn;
@@ -44,16 +51,21 @@ export function createAdapters(
     };
   }
 
-  const plannerModel = options.agentConfigs?.agyPlanner?.model ?? config.agyModel;
+  const effectiveAgentConfigs = resolveTierAgentConfigs(
+    options.tier,
+    options.agentConfigs,
+    options.modelTiers ?? config.modelTiers
+  );
+  const plannerModel = effectiveAgentConfigs.agyPlanner?.model ?? config.agyModel;
   const plannerEffort =
-    options.agentConfigs?.agyPlanner?.effort ?? config.agyEffort;
+    effectiveAgentConfigs.agyPlanner?.effort ?? config.agyEffort;
   const reviewerModel =
-    options.agentConfigs?.agyReviewer?.model ?? config.agyModel;
+    effectiveAgentConfigs.agyReviewer?.model ?? config.agyModel;
   const reviewerEffort =
-    options.agentConfigs?.agyReviewer?.effort ?? config.agyEffort;
-  const codexModel = options.agentConfigs?.codexWorker?.model ?? config.codexModel;
+    effectiveAgentConfigs.agyReviewer?.effort ?? config.agyEffort;
+  const codexModel = effectiveAgentConfigs.codexWorker?.model ?? config.codexModel;
   const codexEffort =
-    options.agentConfigs?.codexWorker?.effort ?? config.codexEffort;
+    effectiveAgentConfigs.codexWorker?.effort ?? config.codexEffort;
 
   let agy: AgyAdapter;
   let agyReviewer: AgyAdapter | undefined;
@@ -75,7 +87,7 @@ export function createAdapters(
     );
 
     if (
-      options.agentConfigs?.agyReviewer ||
+      effectiveAgentConfigs.agyReviewer ||
       reviewerModel !== plannerModel ||
       reviewerEffort !== plannerEffort
     ) {

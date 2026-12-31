@@ -12,6 +12,14 @@ export interface RuntimeSettingsDraft {
 
 export type EffortLevel = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
+export type TaskTier = "mechanical" | "normal" | "hard" | "critical";
+
+export interface TierPreset {
+  agyPlanner?: { model?: string; effort?: EffortLevel };
+  codexWorker?: { model?: string; effort?: EffortLevel };
+  agyReviewer?: { model?: string; effort?: EffortLevel };
+}
+
 export type AgentKey = "agyPlanner" | "codexWorker" | "agyReviewer";
 
 export interface AgentSettingDraft {
@@ -53,6 +61,7 @@ export interface ModelCatalog {
   fetchedAt: string;
   agy: AgentCatalogSection;
   codex: AgentCatalogSection;
+  tiers?: Partial<Record<TaskTier, TierPreset>>;
 }
 
 export interface DirectoryEntryInfo {

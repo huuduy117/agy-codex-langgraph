@@ -6,6 +6,19 @@ export type {
   EnvConfig,
   LogFormat,
 } from "./config/env.js";
+export {
+  DEFAULT_MODEL_TIERS,
+  TASK_TIERS,
+  TaskTierSchema,
+  TierTableSchema,
+  mergeTierTables,
+  resolveTierAgentConfigs,
+} from "./config/modelTiers.js";
+export type {
+  ResolvedTierTable,
+  TaskTier,
+  TierTable,
+} from "./config/modelTiers.js";
 
 export {
   AllowedFilePathSchema,

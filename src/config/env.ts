@@ -1,4 +1,5 @@
 import {BudgetSchema} from "../observability/metrics.js";
+import {TierTableSchema, type TierTable} from "./modelTiers.js";
 import {Mode} from "../state/clarification.js";
 import { RulePolicies,type RulesOptions } from "../nodes/projectRules.js";
 import { GatesSchema, type Gates } from "../state/schemas.js";
@@ -206,6 +207,7 @@ const RawEnvSchema = z.object({
   ),
   AGENT_TIMEOUT_MS: positiveIntString(180_000),
   STUDIO_BUDGET:optionalTrimmedString.transform(raw=>raw?BudgetSchema.parse(JSON.parse(raw)):undefined),
+  STUDIO_MODEL_TIERS:optionalTrimmedString.transform(raw=>raw?TierTableSchema.parse(JSON.parse(raw)):undefined),
   STUDIO_RETENTION_DAYS:positiveIntString(30),
   STUDIO_CLARIFICATION_MODE:Mode.default("off"),
   STUDIO_CLARIFICATION_MAX_ROUNDS:z.coerce.number().int().min(1).max(64).default(8),
@@ -247,6 +249,7 @@ export interface EnvConfig {
   codexExtraArgs: string[];
   agentTimeoutMs: number;
   budget?:z.infer<typeof BudgetSchema>;
+  modelTiers?:TierTable;
   retentionDays?:number;
   rulePolicies?:RulesOptions["policies"];
   epicCheck?:string;
@@ -286,6 +289,7 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
     codexExtraArgs: parsed.CODEX_EXTRA_ARGS,
     agentTimeoutMs: parsed.AGENT_TIMEOUT_MS,
     budget:parsed.STUDIO_BUDGET,
+    modelTiers:parsed.STUDIO_MODEL_TIERS,
     retentionDays:parsed.STUDIO_RETENTION_DAYS,
     rulePolicies:parsed.STUDIO_RULES,
     epicCheck:parsed.STUDIO_EPIC_CHECK,

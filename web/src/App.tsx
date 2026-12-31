@@ -46,6 +46,7 @@ import type {
   RuntimeSettingsDraft,
   SavedWorkspace,
   StudioTab,
+  TaskTier,
   WorkspaceInspection,
 } from "./types";
 
@@ -392,6 +393,28 @@ export function App() {
     []
   );
 
+  const handleApplyTier = useCallback(
+    (tier: TaskTier) => {
+      const preset = modelCatalog?.tiers?.[tier];
+      if (!preset) return;
+      setAgentConfigs((prev) => ({
+        agyPlanner: sanitizeAgySetting({
+          model: preset.agyPlanner?.model ?? prev.agyPlanner.model,
+          effort: preset.agyPlanner?.effort ?? prev.agyPlanner.effort,
+        }),
+        codexWorker: {
+          model: preset.codexWorker?.model ?? prev.codexWorker.model,
+          effort: preset.codexWorker?.effort ?? prev.codexWorker.effort,
+        },
+        agyReviewer: sanitizeAgySetting({
+          model: preset.agyReviewer?.model ?? prev.agyReviewer.model,
+          effort: preset.agyReviewer?.effort ?? prev.agyReviewer.effort,
+        }),
+      }));
+    },
+    [modelCatalog]
+  );
+
   const handleResumeRun = useCallback(
     async (payload: Record<string, unknown>) => {
       if (!activeRun) return;
@@ -690,6 +713,7 @@ export function App() {
         catalog={modelCatalog}
         refreshing={refreshingModels}
         onChangeAgent={handleChangeAgentConfig}
+        onApplyTier={handleApplyTier}
         onChangeRuntime={(patch) =>
           setRuntimeSettings((prev) => ({ ...prev, ...patch }))
         }

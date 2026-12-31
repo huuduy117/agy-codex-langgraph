@@ -135,3 +135,91 @@ it("6B–C replacement rebinds only queued dependents and restart admits D exact
     store.saver.db.close();
   }
 });
+
+it("restricts slots: 2 to tasks with automated verification and preserves optional tier", () => {
+  const manualDraft = draftEpic({
+    steps: ["Check layout", "Confirm copy"],
+    allowedFiles: ["web/src/App.tsx"],
+    acceptanceCriteria: ["[manual] Visually verify spacing"],
+  });
+  expect(manualDraft.slots).toBe(1);
+  expect(manualDraft.tasks[1]?.depends).toEqual(["T1"]);
+
+  const parallelManual = {
+    id: "manual-parallel",
+    slots: 2,
+    criteria: ["[MANUAL] inspect UI", "Unit tests pass"],
+    tasks: [
+      {
+        key: "A",
+        task: "Inspect UI",
+        depends: [],
+        files: ["a.ts"],
+        resources: ["ui"],
+        criteria: [1],
+      },
+      {
+        key: "B",
+        task: "Update logic",
+        depends: [],
+        files: ["b.ts"],
+        resources: ["core"],
+        criteria: [2],
+      },
+    ],
+  };
+  expect(EpicSchema.safeParse(parallelManual).success).toBe(false);
+
+  const parallelMixed = {
+    ...parallelManual,
+    id: "mixed-parallel",
+    tasks: [
+      { ...parallelManual.tasks[0]!, criteria: [1, 2] },
+      parallelManual.tasks[1]!,
+    ],
+  };
+  expect(EpicSchema.safeParse(parallelMixed).success).toBe(true);
+
+  const sequentialManual = { ...parallelManual, id: "seq-manual", slots: 1 };
+  expect(EpicSchema.safeParse(sequentialManual).success).toBe(true);
+
+  const tiered = EpicSchema.parse({
+    id: "tiered",
+    slots: 1,
+    criteria: ["Passes"],
+    tasks: [
+      {
+        key: "T1",
+        task: "Rename symbol",
+        depends: [],
+        files: ["a.ts"],
+        criteria: [1],
+        tier: "mechanical",
+      },
+      {
+        key: "T2",
+        task: "Legacy task without tier",
+        depends: ["T1"],
+        files: ["b.ts"],
+        criteria: [1],
+      },
+    ],
+  });
+  const expanded = expandEpic(
+    job("seed").snapshot,
+    tiered,
+    "main",
+    (tier) =>
+      ({
+        agyPlanner: { model: `planner-${tier ?? "default"}`, effort: null },
+        codexWorker: { model: `worker-${tier ?? "default"}`, effort: null },
+        agyReviewer: { model: `reviewer-${tier ?? "default"}`, effort: null },
+      }) as RunSnapshot["agentConfigs"],
+  );
+  expect(expanded[0]?.epic?.tier).toBe("mechanical");
+  expect(expanded[0]?.tier).toBe("mechanical");
+  expect(expanded[0]?.agentConfigs.codexWorker.model).toBe("worker-mechanical");
+  expect(expanded[1]?.epic?.tier).toBeUndefined();
+  expect(expanded[1]?.tier).toBeUndefined();
+  expect(expanded[1]?.agentConfigs).toEqual(job("seed").snapshot.agentConfigs);
+});

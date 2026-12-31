@@ -5,6 +5,22 @@ import { z } from "zod";
 import { runSubprocess } from "../adapters/subprocess.js";
 import type { SubprocessRunnerFn } from "../adapters/types.js";
 import type { EnvConfig } from "../config/env.js";
+import {
+  TASK_TIERS,
+  TaskTierSchema,
+  mergeTierTables,
+  type ResolvedTierTable,
+  type TaskTier,
+  type TierTable,
+} from "../config/modelTiers.js";
+
+export {
+  TASK_TIERS,
+  TaskTierSchema,
+  type ResolvedTierTable,
+  type TaskTier,
+  type TierTable,
+};
 
 export const EFFORT_LEVELS = [
   "none",
@@ -64,6 +80,7 @@ export interface ModelCatalogResponse {
   fetchedAt: string;
   agy: AgentCatalogSection;
   codex: AgentCatalogSection;
+  tiers: ResolvedTierTable;
 }
 
 const FALLBACK_AGY_MODELS: ModelOption[] = [
@@ -288,6 +305,7 @@ export function createModelCatalogService(
         models: finalCodexModels,
         efforts: EFFORT_LEVELS,
       },
+      tiers: mergeTierTables(options.envConfig.modelTiers),
     };
   };
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createHash, randomUUID } from "node:crypto";
+import { TaskTierSchema, type TaskTier } from "../config/modelTiers.js";
 import type { RunSnapshot } from "../server.js";
 import { AllowedFilePathSchema, type Plan } from "../state/schemas.js";
 
@@ -21,6 +22,7 @@ export const EpicSchema = z
             files: z.array(AllowedFilePathSchema).min(1).max(200),
             resources: z.array(text).max(50).default([]),
             criteria: z.array(z.number().int().positive()).min(1),
+            tier: TaskTierSchema.optional(),
           })
           .strict(),
       )
@@ -28,7 +30,7 @@ export const EpicSchema = z
       .max(50),
   })
   .strict()
-  .superRefine(({ tasks, criteria }, ctx) => {
+  .superRefine(({ tasks, criteria, slots }, ctx) => {
     const keys = new Set(tasks.map((t) => t.key));
     const issue = (message: string) =>
       ctx.addIssue({ code: "custom", message });
@@ -39,6 +41,20 @@ export const EpicSchema = z
       [...assigned].some((i) => i > criteria.length)
     )
       issue("Assign every Epic criterion by number");
+    if (slots === 2) {
+      for (const task of tasks) {
+        if (
+          task.criteria.every((i) =>
+            /^\[manual\](?:\s|$|:)/i.test(criteria[i - 1] ?? ""),
+          )
+        ) {
+          issue(
+            "Parallel slots (slots: 2) require automated verification; manual-only tasks must run with slots: 1",
+          );
+          break;
+        }
+      }
+    }
     const remaining = new Set(keys);
     for (const task of tasks)
       if (
@@ -69,6 +85,7 @@ export interface Membership extends Omit<
   version: string;
   slots: 1 | 2;
   criteria: string[];
+  tier?: TaskTier;
   replaces?: string;
   replacedBy?: string;
   overall?: { sha: string; passed: boolean; summary: string };
@@ -86,7 +103,12 @@ export function draftEpic(plan: Plan): Epic {
     })),
   });
 }
-export function expandEpic(seed: RunSnapshot, plan: Epic, target: string) {
+export function expandEpic(
+  seed: RunSnapshot,
+  plan: Epic,
+  target: string,
+  resolveTaskConfigs?: (tier?: TaskTier) => RunSnapshot["agentConfigs"],
+) {
   const version = createHash("sha256")
     .update(
       JSON.stringify([
@@ -102,17 +124,21 @@ export function expandEpic(seed: RunSnapshot, plan: Epic, target: string) {
     .digest("hex");
   const ids = new Map(plan.tasks.map((task) => [task.key, randomUUID()]));
   return plan.tasks.map(
-    ({ key, task, files, resources, criteria, depends }): RunSnapshot => {
+    ({ key, task, files, resources, criteria, depends, tier }): RunSnapshot => {
       const acceptance = criteria.map((i) => plan.criteria[i - 1]!);
       const description = [
         task,
         "Allowed files: " + files.join(", "),
         ...acceptance,
       ].join("\n");
+      const effectiveTier = tier ?? seed.tier;
       return {
         ...seed,
         threadId: ids.get(key)!,
         task: description,
+        tier: effectiveTier,
+        agentConfigs:
+          resolveTaskConfigs && tier ? resolveTaskConfigs(tier) : seed.agentConfigs,
         state: { ...seed.state, task: description },
         visitedEdges: [],
         visitedNodes: [],
@@ -128,6 +154,7 @@ export function expandEpic(seed: RunSnapshot, plan: Epic, target: string) {
           files,
           resources,
           criteria: acceptance,
+          ...(tier ? { tier } : {}),
           depends: depends.map((k) => ids.get(k)!),
         },
       };

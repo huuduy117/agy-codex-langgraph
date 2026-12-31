@@ -3,7 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runSubprocess, type SubprocessOptions, type SubprocessResult } from "../../src/adapters/subprocess.js";
+import { createAdapters } from "../../src/adapters/factory.js";
 import { loadEnvConfig } from "../../src/config/env.js";
+import {
+  DEFAULT_MODEL_TIERS,
+  mergeTierTables,
+  resolveTierAgentConfigs,
+} from "../../src/config/modelTiers.js";
 import {
   createModelCatalogService,
   parseAgyModelsOutput,
@@ -224,6 +230,72 @@ describe("modelCatalog", () => {
     expect(fallback.agy.models.length).toBeGreaterThan(0);
     expect(fallback.codex.source).toBe("fallback");
     expect(fallback.codex.models.length).toBeGreaterThan(0);
+    expect(Object.keys(fallback.tiers)).toEqual([
+      "mechanical",
+      "normal",
+      "hard",
+      "critical",
+    ]);
+  });
+
+  it("resolves cost-per-task model tiers with explicit override precedence and AGY effort compatibility", async () => {
+    expect(resolveTierAgentConfigs("mechanical", undefined)).toEqual(
+      DEFAULT_MODEL_TIERS.mechanical
+    );
+
+    expect(
+      resolveTierAgentConfigs("hard", { codexWorker: { model: "custom-codex" } })
+    ).toEqual({
+      agyPlanner: DEFAULT_MODEL_TIERS.hard.agyPlanner,
+      codexWorker: {
+        model: "custom-codex",
+        effort: DEFAULT_MODEL_TIERS.hard.codexWorker?.effort,
+      },
+      agyReviewer: DEFAULT_MODEL_TIERS.hard.agyReviewer,
+    });
+
+    const explicitOnly = { agyPlanner: { model: "explicit-model", effort: "low" } };
+    expect(resolveTierAgentConfigs(undefined, explicitOnly)).toEqual(explicitOnly);
+
+    const merged = mergeTierTables({
+      mechanical: { codexWorker: { model: "gpt-5-mini", effort: "low" } },
+    });
+    expect(merged.mechanical.codexWorker).toEqual({
+      model: "gpt-5-mini",
+      effort: "low",
+    });
+    expect(merged.hard).toEqual(DEFAULT_MODEL_TIERS.hard);
+
+    const seenArgs: string[][] = [];
+    const bundle = createAdapters(loadEnvConfig({}), {
+      tier: "hard",
+      agentConfigs: {
+        agyPlanner: { model: "gemini-4-neon-high", effort: "medium" },
+      },
+      runner: async (opts) => {
+        seenArgs.push(opts.args);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            status: "SUCCESS",
+            structured_output: {
+              steps: ["s"],
+              allowedFiles: ["src/a.ts"],
+              acceptanceCriteria: ["c"],
+            },
+          }),
+          stderr: "",
+          timedOut: false,
+          aborted: false,
+          durationMs: 5,
+        };
+      },
+    });
+    await bundle.agy.plan({ task: "t", repoPath: ".", repoContext: "" });
+    expect(seenArgs[0]).toEqual(
+      expect.arrayContaining(["--model", "gemini-4-neon-high"])
+    );
+    expect(seenArgs[0]).not.toContain("--effort");
   });
 });
 
