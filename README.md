@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ Flow Studio
+#  Flow Studio
 
 **Multi-Agent Coding Workflows with Guardrails You Can Actually Audit.**
 
@@ -18,7 +18,7 @@ Orchestrate **Antigravity (AGY)**, **Codex**, and **Claude Code** on a durable *
 
 ---
 
-## 🔥 Why This Exists
+##  Why This Exists
 
 Autonomous coding agents are brilliant—until they touch files outside the task, rewrite tests to make themselves pass, burn your budget in a retry loop, or crash mid-edit with no way to recover.
 
@@ -35,7 +35,7 @@ Autonomous coding agents are brilliant—until they touch files outside the task
 
 ---
 
-## 🚀 Try It in 60 Seconds (Zero Tokens)
+##  Try It in 60 Seconds (Zero Tokens)
 
 Dry-run mode uses deterministic mock adapters (`MockAgyAdapter`, `MockCodexAdapter`, `MockVerifier`). **No logins, no API keys, no cost.**
 
@@ -71,7 +71,7 @@ npm run dry-run -- --dry-run-scenario escalate --max-iterations 2 --task "Refact
 
 ---
 
-## 🧠 Architecture
+##  Architecture
 
 Every workflow run is a deterministic **LangGraph.js `StateGraph`** with strict Zod v4 schemas, conditional routing, and replay-safe `interrupt()` gates.
 
@@ -108,20 +108,20 @@ flowchart TD
 
 ---
 
-## ✨ What Makes It Different
+##  What Makes It Different
 
-- **🛡️ Exact-File Containment (`WorkspaceGuard`)** — Every plan specifies exact relative repo paths. Globs, absolute paths, and `..` traversal are rejected by Zod before the worker ever executes.
-- **🔒 Hash-Locked Test Evidence & CI Handoff** — In Real CLI mode, approved test files are written first and their hashes stay locked across implementation. The workflow verifies Git scope and waits for real CI receipts matching the exact commit SHA, base, and RED→GREEN evidence.
-- **🔀 Multi-Runtime Role Separation** — Configure **AGY**, **Codex**, and **Claude Code** independently per role (`Planner`, `Worker`, `Reviewer`) with dynamic model discovery and effort levels (`none` → `max`).
-- **💬 Smart Clarification Interview** — Optional per-task `Off | Auto | Always` mode (default: `Off`). A read-only requirement reader resolves facts already in the repo before bothering you; only genuine ambiguities hit the human `question_gate`. Editing an earlier answer invalidates dependent decisions cleanly.
-- **♻️ Durable State, Queues & Crash Recovery** — Every snapshot, config, log, queue order, and LangGraph checkpoint persists in SQLite (`~/.agy-codex/studio.sqlite`). Independent workspaces run in parallel while each Git worktree gets its own serialized FIFO queue.
-- **🪟 Hardened Windows & Cross-Platform Execution** — Always spawns with `shell: false`, closes `stdin` immediately to prevent EOF hangs, validates `.cmd`/`.bat` shims instead of falling back to a shell, and kills full process trees on timeout (`taskkill /T /F` on Windows).
-- **🎯 Schema Enforcement with Safe Retries** — Structured outputs are validated against strict Zod v4 JSON Schemas (`runWithSchemaRetry`, max 2 retries). On schema retry, Codex is automatically downgraded to **`-s read-only`**.
-- **📊 Cost, Budget & Exportable Reports** — Track calls, duration, tokens, and USD (when adapter metadata provides pricing) without fabricating estimates. Export full run reports via UI or `GET /api/runs/<threadId>/report`.
+- ** Exact-File Containment (`WorkspaceGuard`)** — Every plan specifies exact relative repo paths. Globs, absolute paths, and `..` traversal are rejected by Zod before the worker ever executes.
+- ** Hash-Locked Test Evidence & CI Handoff** — In Real CLI mode, approved test files are written first and their hashes stay locked across implementation. The workflow verifies Git scope and waits for real CI receipts matching the exact commit SHA, base, and RED→GREEN evidence.
+- ** Multi-Runtime Role Separation** — Configure **AGY**, **Codex**, and **Claude Code** independently per role (`Planner`, `Worker`, `Reviewer`) with dynamic model discovery and effort levels (`none` → `max`).
+- ** Smart Clarification Interview** — Optional per-task `Off | Auto | Always` mode (default: `Off`). A read-only requirement reader resolves facts already in the repo before bothering you; only genuine ambiguities hit the human `question_gate`. Editing an earlier answer invalidates dependent decisions cleanly.
+- ** Durable State, Queues & Crash Recovery** — Every snapshot, config, log, queue order, and LangGraph checkpoint persists in SQLite (`~/.agy-codex/studio.sqlite`). Independent workspaces run in parallel while each Git worktree gets its own serialized FIFO queue.
+- ** Hardened Windows & Cross-Platform Execution** — Always spawns with `shell: false`, closes `stdin` immediately to prevent EOF hangs, validates `.cmd`/`.bat` shims instead of falling back to a shell, and kills full process trees on timeout (`taskkill /T /F` on Windows).
+- ** Schema Enforcement with Safe Retries** — Structured outputs are validated against strict Zod v4 JSON Schemas (`runWithSchemaRetry`, max 2 retries). On schema retry, Codex is automatically downgraded to **`-s read-only`**.
+- ** Cost, Budget & Exportable Reports** — Track calls, duration, tokens, and USD (when adapter metadata provides pricing) without fabricating estimates. Export full run reports via UI or `GET /api/runs/<threadId>/report`.
 
 ---
 
-## 🖥️ Workflow Studio
+##  Workflow Studio
 
 Run the API/SSE bridge (`127.0.0.1:4380`) + React canvas (`http://127.0.0.1:5173`) together:
 
@@ -145,7 +145,7 @@ Highlights inside Studio:
 
 ---
 
-## 🔧 Run with Real CLIs
+##  Run with Real CLIs
 
 Copy `.env.example` to `.env`:
 
@@ -182,7 +182,7 @@ npm run cli -- --repo "/path/to/your-repo" --task "Fix null handling in src/auth
 
 ---
 
-## 🧩 Advanced Workflows
+##  Advanced Workflows
 
 <details>
 <summary><b>Isolated Git Worktrees & Final Local Integration</b> (<code>STUDIO_WORKTREES</code>, <code>STUDIO_FINAL_REVIEW</code>)</summary>
@@ -261,7 +261,7 @@ $env:STUDIO_RETENTION_DAYS='30'
 
 ---
 
-## 📁 Project Layout
+##  Project Layout
 
 ```text
 src/
@@ -284,7 +284,7 @@ tests/             # Vitest unit & integration suites
 
 ---
 
-## 🧪 Verification & Contributing
+##  Verification & Contributing
 
 CI (`.github/workflows/ci.yml`) runs lint, formatting, typecheck, build, full test suites, and Playwright browser regressions.
 
