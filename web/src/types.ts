@@ -61,6 +61,7 @@ export interface ModelCatalog {
   fetchedAt: string;
   agy: AgentCatalogSection;
   codex: AgentCatalogSection;
+  claude?: AgentCatalogSection;
   tiers?: Partial<Record<TaskTier, TierPreset>>;
 }
 

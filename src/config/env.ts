@@ -8,6 +8,12 @@ import { z } from "zod";
 export const AdapterModeSchema = z.enum(["cli", "mock", "api"]);
 export type AdapterMode = z.infer<typeof AdapterModeSchema>;
 
+export const WorkerRuntimeSchema = z.enum(["codex", "claude"]);
+export type WorkerRuntime = z.infer<typeof WorkerRuntimeSchema>;
+
+export const ReviewerRuntimeSchema = z.enum(["agy", "claude", "codex"]);
+export type ReviewerRuntime = z.infer<typeof ReviewerRuntimeSchema>;
+
 export const CodexSandboxSchema = z.enum([
   "read-only",
   "workspace-write",
@@ -189,12 +195,21 @@ const positiveIntString = (defaultValue: number) =>
 const RawEnvSchema = z.object({
   AGY_MODE: optionalTrimmedString.pipe(AdapterModeSchema.default("cli")),
   CODEX_MODE: optionalTrimmedString.pipe(AdapterModeSchema.default("cli")),
+  WORKER_RUNTIME: optionalTrimmedString.pipe(
+    WorkerRuntimeSchema.default("codex")
+  ),
+  REVIEWER_RUNTIME: optionalTrimmedString.pipe(
+    ReviewerRuntimeSchema.default("agy")
+  ),
   AGY_BIN: optionalTrimmedString.transform((v) => v ?? "agy"),
   CODEX_BIN: optionalTrimmedString.transform((v) => v ?? "codex"),
+  CLAUDE_BIN: optionalTrimmedString.transform((v) => v ?? "claude"),
   AGY_MODEL: optionalTrimmedString,
   AGY_EFFORT: optionalTrimmedString,
   CODEX_MODEL: optionalTrimmedString,
   CODEX_EFFORT: optionalTrimmedString,
+  CLAUDE_MODEL: optionalTrimmedString,
+  CLAUDE_EFFORT: optionalTrimmedString,
   CODEX_SANDBOX: optionalTrimmedString.pipe(
     CodexSandboxSchema.default("workspace-write")
   ),
@@ -203,6 +218,9 @@ const RawEnvSchema = z.object({
     v ? splitArgsString(v) : []
   ),
   CODEX_EXTRA_ARGS: optionalTrimmedString.transform((v) =>
+    v ? splitArgsString(v) : []
+  ),
+  CLAUDE_EXTRA_ARGS: optionalTrimmedString.transform((v) =>
     v ? splitArgsString(v) : []
   ),
   AGENT_TIMEOUT_MS: positiveIntString(180_000),
@@ -237,16 +255,22 @@ export interface EnvConfig {
   clarificationMaxRounds?:number;
   agyMode: AdapterMode;
   codexMode: AdapterMode;
+  workerRuntime: WorkerRuntime;
+  reviewerRuntime: ReviewerRuntime;
   agyBin: string;
   codexBin: string;
+  claudeBin: string;
   agyModel?: string;
   agyEffort?: string;
   codexModel?: string;
   codexEffort?: string;
+  claudeModel?: string;
+  claudeEffort?: string;
   codexSandbox: CodexSandboxMode;
   codexApproveForMe: boolean;
   agyExtraArgs: string[];
   codexExtraArgs: string[];
+  claudeExtraArgs: string[];
   agentTimeoutMs: number;
   budget?:z.infer<typeof BudgetSchema>;
   modelTiers?:TierTable;
@@ -277,16 +301,22 @@ export function loadEnvConfig(env: NodeJS.ProcessEnv = process.env): EnvConfig {
     clarificationMode:parsed.STUDIO_CLARIFICATION_MODE,
     clarificationMaxRounds:parsed.STUDIO_CLARIFICATION_MAX_ROUNDS,
     codexMode: parsed.CODEX_MODE,
+    workerRuntime: parsed.WORKER_RUNTIME,
+    reviewerRuntime: parsed.REVIEWER_RUNTIME,
     agyBin: parsed.AGY_BIN,
     codexBin: parsed.CODEX_BIN,
+    claudeBin: parsed.CLAUDE_BIN,
     agyModel: parsed.AGY_MODEL,
     agyEffort: parsed.AGY_EFFORT,
     codexModel: parsed.CODEX_MODEL,
     codexEffort: parsed.CODEX_EFFORT,
+    claudeModel: parsed.CLAUDE_MODEL,
+    claudeEffort: parsed.CLAUDE_EFFORT,
     codexSandbox: parsed.CODEX_SANDBOX,
     codexApproveForMe: parsed.CODEX_APPROVE_FOR_ME,
     agyExtraArgs: parsed.AGY_EXTRA_ARGS,
     codexExtraArgs: parsed.CODEX_EXTRA_ARGS,
+    claudeExtraArgs: parsed.CLAUDE_EXTRA_ARGS,
     agentTimeoutMs: parsed.AGENT_TIMEOUT_MS,
     budget:parsed.STUDIO_BUDGET,
     modelTiers:parsed.STUDIO_MODEL_TIERS,

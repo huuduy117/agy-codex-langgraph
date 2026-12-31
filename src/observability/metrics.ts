@@ -21,7 +21,7 @@ export function usageFromOutput(stdout:string):Usage|undefined{
  for(const line of stdout.split(/\r?\n/)){
   let record;
   try{record=JSON.parse(line)}catch{continue}
-  const event=record?.event==="result"?record.result:record?.type==="turn.completed"?record:null;
+  const event=record?.event==="result"?record.result:(record?.type==="turn.completed"||record?.type==="result")?record:null;
   const u=event?.usage;
   if(!u)continue;
   const tokens=nonnegative(u.total_tokens)?u.total_tokens:nonnegative(u.input_tokens)&&nonnegative(u.output_tokens)?u.input_tokens+u.output_tokens:undefined;

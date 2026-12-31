@@ -47,3 +47,14 @@ it("5F reserves the last Epic call before another child can send",async()=>{
  expect(attempts.map(r=>r.status)).toEqual(["fulfilled","rejected"]);
  expect(report(group)).toMatchObject({calls:1,costUsd:null});
 });
+
+it("extracts token usage from Claude CLI result envelope while keeping unknown costUsd undefined", () => {
+  const usage = usageFromOutput(
+    JSON.stringify({
+      type: "result",
+      usage: { input_tokens: 100, output_tokens: 50 },
+    }),
+  );
+  expect(usage).toMatchObject({ tokens: 150 });
+  expect(usage?.costUsd).toBeUndefined();
+});

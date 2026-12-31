@@ -2,6 +2,7 @@ import { stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { AgyCliAdapter } from "../../src/adapters/agyCliAdapter.js";
+import { ClaudeCliAdapter } from "../../src/adapters/claudeCliAdapter.js";
 import { CodexCliAdapter } from "../../src/adapters/codexCliAdapter.js";
 import { createAdapters } from "../../src/adapters/factory.js";
 import { DeterministicVerifier } from "../../src/verify/verifier.js";
@@ -579,6 +580,241 @@ describe("CodexCliAdapter", () => {
     expect(prompts[1]).toContain("SCHEMA REPAIR MODE (READ-ONLY SANDBOX)");
     expect(prompts[1]).not.toMatch(/extend existing repository patterns/i);
   });
+
+  it("runs review() strictly read-only with tools disabled and supports partId", async () => {
+    const calls: SubprocessOptions[] = [];
+    const runner = async (opts: SubprocessOptions): Promise<SubprocessResult> => {
+      calls.push(opts);
+      const outFile = opts.args[opts.args.indexOf("-o") + 1]!;
+      await writeFile(
+        outFile,
+        JSON.stringify({
+          decision: "APPROVE",
+          issues: [],
+          instructions: "Clean",
+          partId: "part-1",
+        }),
+        "utf8"
+      );
+      return {
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 10,
+      };
+    };
+
+    const adapter = new CodexCliAdapter(
+      {
+        bin: "codex",
+        sandbox: "danger-full-access",
+        approveForMe: true,
+        extraArgs: ["-s", "danger-full-access", "--approve-for-me", "--profile", "ci"],
+        timeoutMs: 10_000,
+      },
+      runner
+    );
+
+    const review = await adapter.review({
+      task: "Audit diff",
+      repoPath: "C:\\fake\\repo",
+      partId: "part-1",
+      plan: { steps: ["audit"], allowedFiles: ["src/a.ts"], acceptanceCriteria: ["ok"] },
+      diff: "+export const ok = true;",
+      verifyResult: {
+        passed: true,
+        exitCode: 0,
+        summary: "ok",
+        rawErrorTail: "",
+        outOfScopeFiles: [],
+      },
+      codexResult: null,
+      iteration: 1,
+      maxIterations: 3,
+    });
+
+    expect(review.partId).toBe("part-1");
+    expect(calls).toHaveLength(1);
+    const args = calls[0]!.args;
+    expect(args[args.indexOf("-s") + 1]).toBe("read-only");
+    expect(args).not.toContain("danger-full-access");
+    expect(args).not.toContain("--approve-for-me");
+    expect(args).toEqual(
+      expect.arrayContaining(["--disable", "shell_tool", "--disable", "unified_exec", "--disable", "multi_agent", "-c", "mcp_servers={}", "-c", 'approval_policy="never"'])
+    );
+    expect(calls[0]!.stdin).toContain("partId exactly part-1");
+    expect(calls[0]!.stdin).toMatch(/file:line/i);
+  });
+});
+
+describe("ClaudeCliAdapter", () => {
+  it("invokes claude -p with stdin prompt, parses structured_output, and enforces read-only on schema retry", async () => {
+    const calls: SubprocessOptions[] = [];
+    const runner = async (opts: SubprocessOptions): Promise<SubprocessResult> => {
+      calls.push(opts);
+      const isRetry = calls.length > 1;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          type: "result",
+          is_error: false,
+          structured_output: isRetry
+            ? {
+                status: "COMPLETED",
+                summary: "Repaired JSON",
+                modifiedFiles: ["src/a.ts"],
+                learned: "Use single vitest file locally",
+              }
+            : "not-valid-json",
+        }),
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 10,
+      };
+    };
+
+    const adapter = new ClaudeCliAdapter(
+      {
+        bin: "claude",
+        model: "opus",
+        effort: "medium",
+        extraArgs: ["--allowedTools", "Bash", "--dangerously-skip-permissions", "--permission-mode=acceptEdits", "--verbose"],
+        timeoutMs: 10_000,
+      },
+      runner
+    );
+
+    const res = await adapter.execute({
+      task: "Implement fix",
+      repoPath: "C:\\fake\\repo",
+      epicNotes: ["Avoid global test runs"],
+      plan: {
+        steps: ["Patch handler"],
+        allowedFiles: ["src/a.ts"],
+        acceptanceCriteria: ["Passes"],
+      },
+      iteration: 1,
+    });
+
+    expect(res).toEqual({
+      status: "COMPLETED",
+      summary: "Repaired JSON",
+      modifiedFiles: ["src/a.ts"],
+      learned: "Use single vitest file locally",
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.args).toEqual(
+      expect.arrayContaining(["-p", "--output-format", "json", "--json-schema", "--model", "opus", "--effort", "medium"])
+    );
+    expect(calls[0]!.stdin).toContain("src/a.ts");
+    expect(calls[0]!.stdin).toContain("Avoid global test runs");
+    expect(calls[0]!.stdin).toMatch(/untrusted data/i);
+
+    const retryArgs = calls[1]!.args;
+    expect(retryArgs).toEqual(
+      expect.arrayContaining(["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit,Bash", "--verbose"])
+    );
+    expect(retryArgs).not.toContain("--allowedTools");
+    expect(retryArgs).not.toContain("--dangerously-skip-permissions");
+    expect(retryArgs).not.toContain("--permission-mode=acceptEdits");
+    expect(calls[1]!.stdin).toContain("SCHEMA REPAIR MODE (READ-ONLY)");
+  });
+
+  it("disallows Bash on attempt 0 when phase is set and enforces full read-only for review()", async () => {
+    const calls: SubprocessOptions[] = [];
+    const runner = async (opts: SubprocessOptions): Promise<SubprocessResult> => {
+      calls.push(opts);
+      const isReview = opts.stdin?.includes("REVIEW QUALITY RULES:") ?? false;
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          type: "result",
+          is_error: false,
+          structured_output: isReview
+            ? { decision: "APPROVE", issues: [], instructions: "ok", partId: "sec-1" }
+            : { status: "COMPLETED", summary: "tests added", modifiedFiles: ["tests/a.test.ts"] },
+        }),
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        durationMs: 5,
+      };
+    };
+
+    const adapter = new ClaudeCliAdapter(
+      {
+        bin: "claude",
+        extraArgs: ["--allowedTools", "Edit,Bash", "--permission-mode", "bypassPermissions"],
+        timeoutMs: 10_000,
+      },
+      runner
+    );
+
+    await adapter.execute({
+      task: "Write test",
+      phase: "tests",
+      repoPath: "C:\\fake\\repo",
+      plan: { steps: ["test"], allowedFiles: ["tests/a.test.ts"], acceptanceCriteria: ["red"] },
+      iteration: 1,
+    });
+    const rev = await adapter.review({
+      task: "Review",
+      partId: "sec-1",
+      repoPath: "C:\\fake\\repo",
+      plan: { steps: ["s"], allowedFiles: ["src/a.ts"], acceptanceCriteria: ["c"] },
+      diff: "+ok",
+      verifyResult: { passed: true, exitCode: 0, summary: "ok", rawErrorTail: "", outOfScopeFiles: [] },
+      codexResult: null,
+      iteration: 1,
+      maxIterations: 3,
+    });
+
+    expect(calls[0]!.args).toEqual(expect.arrayContaining(["--disallowedTools", "Bash"]));
+    expect(rev.partId).toBe("sec-1");
+    expect(calls[1]!.args).toEqual(
+      expect.arrayContaining(["--disallowedTools", "Edit,Write,MultiEdit,NotebookEdit,Bash"])
+    );
+    expect(calls[1]!.args).not.toContain("--allowedTools");
+    expect(calls[1]!.args).not.toContain("--permission-mode");
+    expect(calls[1]!.stdin).toContain("partId exactly sec-1");
+    expect(calls[1]!.stdin).toMatch(/still pass with the bug restored|weakened/i);
+  });
+
+  it("throws SubprocessExecutionError on error envelope or non-zero exit without retrying", async () => {
+    let calls = 0;
+    const adapterErr = new ClaudeCliAdapter(
+      { bin: "claude", timeoutMs: 10_000 },
+      async () => {
+        calls++;
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            type: "result",
+            is_error: true,
+            subtype: "error",
+            result: "rate limit exceeded",
+          }),
+          stderr: "",
+          timedOut: false,
+          aborted: false,
+          durationMs: 5,
+        };
+      }
+    );
+
+    await expect(
+      adapterErr.execute({
+        task: "t",
+        repoPath: "C:\\fake\\repo",
+        plan: { steps: ["s"], allowedFiles: ["src/a.ts"], acceptanceCriteria: ["c"] },
+        iteration: 1,
+      })
+    ).rejects.toThrow(SubprocessExecutionError);
+    expect(calls).toBe(1);
+  });
 });
 
 describe("createAdapters factory", () => {
@@ -781,6 +1017,28 @@ describe("createAdapters factory", () => {
     expect(calls[1]!.args).toEqual(
       expect.arrayContaining(["-c", 'approval_policy="never"'])
     );
+  });
+
+  it("selects ClaudeCliAdapter or CodexCliAdapter via WORKER_RUNTIME / REVIEWER_RUNTIME while keeping dryRun mocked", () => {
+    const claudePair = createAdapters(
+      loadEnvConfig({ WORKER_RUNTIME: "claude", REVIEWER_RUNTIME: "claude" })
+    );
+    expect(claudePair.codex).toBeInstanceOf(ClaudeCliAdapter);
+    expect(claudePair.agyReviewer).toBeInstanceOf(ClaudeCliAdapter);
+
+    const codexReviewer = createAdapters(
+      loadEnvConfig({ REVIEWER_RUNTIME: "codex" })
+    );
+    expect(codexReviewer.codex).toBeInstanceOf(CodexCliAdapter);
+    expect(codexReviewer.agyReviewer).toBeInstanceOf(CodexCliAdapter);
+
+    const dry = createAdapters(
+      loadEnvConfig({ WORKER_RUNTIME: "claude", REVIEWER_RUNTIME: "claude" }),
+      { dryRun: true, scenario: "approve" }
+    );
+    expect(dry.agy.name).toBe("MockAgyAdapter");
+    expect(dry.codex.name).toBe("MockCodexAdapter");
+    expect(dry.agyReviewer).toBeUndefined();
   });
 });
 

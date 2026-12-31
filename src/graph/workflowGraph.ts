@@ -21,7 +21,12 @@ import {interviewSteps,questionGate} from "../nodes/interview.js";
 import {writeTests,prepareCi,awaitCi,assertTestsFrozen} from "../nodes/offload.js";
 import {currentSpec,type Interview} from "../state/clarification.js";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
-import type { AgyAdapter, CodexAdapter, Verifier } from "../adapters/types.js";
+import type {
+  AgyAdapter,
+  CodexAdapter,
+  ReviewerAdapter,
+  Verifier,
+} from "../adapters/types.js";
 import { createAgyPlannerNode } from "../nodes/agyPlannerNode.js";
 import { createAgyReviewerNode } from "../nodes/agyReviewerNode.js";
 import { createCodexWorkerNode } from "../nodes/codexWorkerNode.js";
@@ -48,7 +53,7 @@ export interface WorkflowGraphDeps {
   epicNotes?: () => string[];
   integration?: IntegrationOptions;
   agy: AgyAdapter;
-  agyReviewer?: AgyAdapter;
+  agyReviewer?: ReviewerAdapter;
   codex: CodexAdapter;
   verifier: Verifier;
   checkpointer?: BaseCheckpointSaver;

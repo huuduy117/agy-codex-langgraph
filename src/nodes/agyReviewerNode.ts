@@ -1,7 +1,7 @@
 import {taskWithSpec} from "../state/clarification.js";
 import {synthesis,guardCoverage} from "./reviewParts.js";
 import {evidenceCurrent} from "./qualityGate.js";
-import type { AgyAdapter,Verifier } from "../adapters/types.js";
+import type { ReviewerAdapter, Verifier } from "../adapters/types.js";
 import {
   withStepTelemetry,
   type WorkflowLogger,
@@ -15,7 +15,7 @@ import {
 export interface AgyReviewerNodeDeps {
   offload?:boolean;
   epicNotes?: () => string[];
-  agy: AgyAdapter;
+  agy: ReviewerAdapter;
   verifier?:Verifier;
   finalReview?:boolean;
   logger: WorkflowLogger;

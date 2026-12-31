@@ -6,7 +6,7 @@ import { realpath } from "node:fs/promises";
 import { withTempRunDir } from "../adapters/tempFiles.js";
 import { runSubprocess } from "../adapters/subprocess.js";
 import type {
-  AgyAdapter,
+  ReviewerAdapter,
   SubprocessRunnerFn,
   Verifier,
 } from "../adapters/types.js";
@@ -135,7 +135,7 @@ export async function prepareIntegration(
   state: WorkflowState,
   options: IntegrationOptions,
   verifier: Verifier,
-  agy: AgyAdapter,
+  agy: ReviewerAdapter,
   signal?: AbortSignal,
 ): Promise<WorkflowStateUpdate> {
   const tree = options.tree();

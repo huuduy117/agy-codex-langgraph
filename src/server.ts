@@ -290,11 +290,6 @@ function wrapAdaptersForStreaming(
     },
     agyReviewer: {
       name: reviewerBase.name,
-      async plan(input, signal) {
-        onNodeStart("agy_planner");
-        await delayWithSignal(stepDelayMs, signal);
-        return reviewerBase.plan(input, signal);
-      },
       async review(input, signal) {
         onNodeStart("agy_reviewer");
         await delayWithSignal(stepDelayMs, signal);

@@ -58,6 +58,9 @@ export interface VerifyOutcome {
   verifyResult: VerifyResult;
 }
 
+export type WorkerRuntime = "codex" | "claude";
+export type ReviewerRuntime = "agy" | "claude" | "codex";
+
 export interface AgyAdapter {
   clarify?(input: import("../state/clarification.js").ClarifyRequest, signal?: AbortSignal):
     Promise<import("zod").infer<typeof import("../state/clarification.js").Reply>>;
@@ -67,6 +70,8 @@ export interface AgyAdapter {
   plan(input: PlanRequest, signal?: AbortSignal): Promise<Plan>;
   review(input: ReviewRequest, signal?: AbortSignal): Promise<Review>;
 }
+
+export type ReviewerAdapter = Pick<AgyAdapter, "name" | "review">;
 
 export interface CodexAdapter {
   readonly name: string;
@@ -94,7 +99,7 @@ export interface PerAgentOverrides {
 
 export interface AdapterBundle {
   agy: AgyAdapter;
-  agyReviewer?: AgyAdapter;
+  agyReviewer?: ReviewerAdapter;
   codex: CodexAdapter;
   verifier: Verifier;
 }

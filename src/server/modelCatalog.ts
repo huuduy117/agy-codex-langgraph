@@ -80,6 +80,7 @@ export interface ModelCatalogResponse {
   fetchedAt: string;
   agy: AgentCatalogSection;
   codex: AgentCatalogSection;
+  claude: AgentCatalogSection;
   tiers: ResolvedTierTable;
 }
 
@@ -100,6 +101,12 @@ const FALLBACK_CODEX_MODELS: ModelOption[] = [
   { id: "gpt-5.2-codex", label: "GPT-5.2 Codex" },
   { id: "gpt-5-codex", label: "GPT-5 Codex" },
   { id: "o3", label: "o3" },
+];
+
+const FALLBACK_CLAUDE_MODELS: ModelOption[] = [
+  { id: "opus", label: "Claude Opus" },
+  { id: "sonnet", label: "Claude Sonnet" },
+  { id: "haiku", label: "Claude Haiku" },
 ];
 
 export function parseAgyModelsOutput(stdout: string): ModelOption[] {
@@ -303,6 +310,15 @@ export function createModelCatalogService(
         defaultModel: codexDefaultModel,
         defaultEffort: codexDefaultEffort,
         models: finalCodexModels,
+        efforts: EFFORT_LEVELS,
+      },
+      claude: {
+        source: "fallback",
+        defaultModel: options.envConfig.claudeModel ?? null,
+        defaultEffort: options.envConfig.claudeEffort ?? null,
+        models: mergeUniqueModels(FALLBACK_CLAUDE_MODELS, [
+          options.envConfig.claudeModel,
+        ]),
         efforts: EFFORT_LEVELS,
       },
       tiers: mergeTierTables(options.envConfig.modelTiers),

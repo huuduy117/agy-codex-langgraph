@@ -82,4 +82,30 @@ describe("env config", () => {
       })
     ).toThrow();
   });
+
+  it("loads WORKER_RUNTIME, REVIEWER_RUNTIME, and CLAUDE_* defaults and validates overrides", () => {
+    const defaults = loadEnvConfig({});
+    expect(defaults.workerRuntime).toBe("codex");
+    expect(defaults.reviewerRuntime).toBe("agy");
+    expect(defaults.claudeBin).toBe("claude");
+    expect(defaults.claudeExtraArgs).toEqual([]);
+
+    const custom = loadEnvConfig({
+      WORKER_RUNTIME: "claude",
+      REVIEWER_RUNTIME: "codex",
+      CLAUDE_BIN: "C:\\tools\\claude.exe",
+      CLAUDE_MODEL: "opus",
+      CLAUDE_EFFORT: "high",
+      CLAUDE_EXTRA_ARGS: "--verbose --max-turns 5",
+    });
+    expect(custom.workerRuntime).toBe("claude");
+    expect(custom.reviewerRuntime).toBe("codex");
+    expect(custom.claudeBin).toBe("C:\\tools\\claude.exe");
+    expect(custom.claudeModel).toBe("opus");
+    expect(custom.claudeEffort).toBe("high");
+    expect(custom.claudeExtraArgs).toEqual(["--verbose", "--max-turns", "5"]);
+
+    expect(() => loadEnvConfig({ WORKER_RUNTIME: "unknown" })).toThrow();
+    expect(() => loadEnvConfig({ REVIEWER_RUNTIME: "unknown" })).toThrow();
+  });
 });

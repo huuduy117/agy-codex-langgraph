@@ -5,7 +5,10 @@ import path from "node:path";
 import type { CodexSandboxMode } from "../config/env.js";
 import {
   CodexExecutionSchema,
+  PartReviewSchema,
+  ReviewSchema,
   type CodexExecution,
+  type Review,
 } from "../state/schemas.js";
 import {
   runWithSchemaRetry,
@@ -19,6 +22,8 @@ import { withTempRunDir } from "./tempFiles.js";
 import type {
   CodexAdapter,
   CodexExecuteRequest,
+  ReviewerAdapter,
+  ReviewRequest,
   SubprocessRunnerFn,
 } from "./types.js";
 
@@ -190,7 +195,68 @@ function sanitizeExtraArgsForReadOnlyRetry(
   return sanitized;
 }
 
-export class CodexCliAdapter implements CodexAdapter {
+function buildCodexReviewPrompt(
+  input: ReviewRequest,
+  retryFeedback?: string
+): string {
+  const sections = [
+    "You are Codex Reviewer, a strict senior code reviewer.",
+    "Inspect the git diff, deterministic verification results, and worker execution summary against the acceptance criteria.",
+    "Do NOT execute shell commands and do NOT modify any files (read-only review mode).",
+    "Return ONLY a single JSON object matching the schema (`decision`, `issues`, `instructions`).",
+    "",
+    ...(input.partId
+      ? [
+          "Review this part. Return partId exactly " +
+            input.partId +
+            " and cite location, severity and fix for each issue.",
+        ]
+      : []),
+    "DECISION RULES:",
+    '- Return "APPROVE" ONLY if `verifyResult.passed` is true AND every acceptance criterion is satisfied.',
+    '- Return "REVISE" with concrete `issues` and actionable `instructions` if tests/checks failed or criteria are unmet.',
+    '- Return "BLOCKED" only if human intervention or external clarification is required.',
+    "",
+    "REVIEW QUALITY RULES:",
+    "- Report provable defects only, citing `file:line` or concrete check output; ignore style/naming/taste unless required by `Project references`.",
+    "- Probe edge cases: empty/large input, concurrent execution, mid-flight failures, and legacy data or old checkpoints.",
+    '- Mutation & test-quality check: return "REVISE" if a test would still pass with the bug restored or if assertions were weakened.',
+    "- Reject workarounds and duplicated patterns even when deterministic checks pass.",
+    "- Optionally include `remediationLevel` (`codebase | static_check | project_rule | skill | human_note`) when recommending the lowest durable layer for a systemic fix.",
+    "",
+    `Iteration: ${input.iteration} / ${input.maxIterations}`,
+    "",
+    "=== TASK ===",
+    input.task,
+    rulesPrompt(input.rules),
+    epicNotesPrompt(input.epicNotes),
+    "",
+    "=== ALLOWED FILES ===",
+    input.plan.allowedFiles.join("\n"),
+    "",
+    "=== ACCEPTANCE CRITERIA ===",
+    input.plan.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join("\n"),
+    "",
+    "=== WORKER EXECUTION SUMMARY ===",
+    input.codexResult
+      ? JSON.stringify(input.codexResult, null, 2)
+      : "(no summary)",
+    "",
+    "=== DETERMINISTIC VERIFY RESULT ===",
+    JSON.stringify(input.verifyResult, null, 2),
+    "",
+    "=== GIT DIFF (SCOPED & TRUNCATED) ===",
+    input.diff || "(empty diff)",
+  ];
+
+  if (retryFeedback) {
+    sections.push("", "=== SCHEMA VALIDATION FEEDBACK ===", retryFeedback);
+  }
+
+  return sections.join("\n");
+}
+
+export class CodexCliAdapter implements CodexAdapter, ReviewerAdapter {
   readonly name = "CodexCliAdapter";
 
   constructor(
@@ -297,6 +363,68 @@ export class CodexCliAdapter implements CodexAdapter {
           if (res.timedOut || res.aborted || res.exitCode !== 0) {
             throw new SubprocessExecutionError(
               `Codex worker failed (exit=${String(res.exitCode)}, timedOut=${res.timedOut}, aborted=${res.aborted}): ${res.stderr.trim() || res.stdout.slice(0, 300)}`,
+              {
+                command: this.options.bin,
+                exitCode: res.exitCode,
+                timedOut: res.timedOut,
+                aborted: res.aborted,
+                stderr: res.stderr,
+              }
+            );
+          }
+
+          let lastMessage = "";
+          try {
+            lastMessage = (await readFile(lastMessagePath, "utf8")).trim();
+          } catch {
+            // Fall through to JSONL stdout fallback
+          }
+
+          return lastMessage.length > 0
+            ? lastMessage
+            : extractLastMessageFromJsonl(res.stdout);
+        }),
+    });
+  }
+
+  async review(
+    input: ReviewRequest,
+    signal?: AbortSignal
+  ): Promise<Review> {
+    const schema = input.partId ? PartReviewSchema : ReviewSchema;
+    const jsonSchema = toStrictJsonSchema(schema);
+
+    return runWithSchemaRetry<Review>({
+      schema,
+      maxRetries: this.options.maxRetries ?? 2,
+      invoke: async (_attempt, retryFeedback) =>
+        withTempRunDir("codex-review", async (dir) => {
+          const schemaPath = path.join(dir, "schema.json");
+          const lastMessagePath = path.join(dir, "last-message.json");
+          await writeFile(
+            schemaPath,
+            JSON.stringify(jsonSchema, null, 2),
+            "utf8"
+          );
+
+          const res = await this.runner({
+            command: this.options.bin,
+            args: this.buildArgs(
+              input.repoPath,
+              schemaPath,
+              lastMessagePath,
+              1,
+              true
+            ),
+            cwd: input.repoPath,
+            stdin: buildCodexReviewPrompt(input, retryFeedback),
+            timeoutMs: this.options.timeoutMs,
+            signal,
+          });
+
+          if (res.timedOut || res.aborted || res.exitCode !== 0) {
+            throw new SubprocessExecutionError(
+              `Codex reviewer failed (exit=${String(res.exitCode)}, timedOut=${res.timedOut}, aborted=${res.aborted}): ${res.stderr.trim() || res.stdout.slice(0, 300)}`,
               {
                 command: this.options.bin,
                 exitCode: res.exitCode,

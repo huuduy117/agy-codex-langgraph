@@ -6,6 +6,7 @@ import {
 } from "../config/modelTiers.js";
 import { DeterministicVerifier } from "../verify/verifier.js";
 import { AgyCliAdapter } from "./agyCliAdapter.js";
+import { ClaudeCliAdapter } from "./claudeCliAdapter.js";
 import { CodexCliAdapter } from "./codexCliAdapter.js";
 import {
   MockAgyAdapter,
@@ -19,6 +20,7 @@ import {
   type AgyAdapter,
   type CodexAdapter,
   type PerAgentOverrides,
+  type ReviewerAdapter,
   type SubprocessRunnerFn,
   type Verifier,
 } from "./types.js";
@@ -68,7 +70,7 @@ export function createAdapters(
     effectiveAgentConfigs.codexWorker?.effort ?? config.codexEffort;
 
   let agy: AgyAdapter;
-  let agyReviewer: AgyAdapter | undefined;
+  let agyReviewer: ReviewerAdapter | undefined;
   if (config.agyMode === "api") {
     throw new UnsupportedAdapterModeError("agy", config.agyMode);
   } else if (config.agyMode === "mock") {
@@ -85,28 +87,64 @@ export function createAdapters(
       },
       options.runner
     );
+  }
 
-    if (
-      effectiveAgentConfigs.agyReviewer ||
+  if (config.reviewerRuntime === "claude") {
+    agyReviewer = new ClaudeCliAdapter(
+      {
+        bin: config.claudeBin,
+        model: effectiveAgentConfigs.agyReviewer?.model ?? config.claudeModel,
+        effort: effectiveAgentConfigs.agyReviewer?.effort ?? config.claudeEffort,
+        extraArgs: config.claudeExtraArgs,
+        timeoutMs: effectiveTimeoutMs,
+      },
+      options.runner
+    );
+  } else if (config.reviewerRuntime === "codex") {
+    agyReviewer = new CodexCliAdapter(
+      {
+        bin: config.codexBin,
+        sandbox: "read-only",
+        approveForMe: false,
+        model: effectiveAgentConfigs.agyReviewer?.model ?? config.codexModel,
+        effort: effectiveAgentConfigs.agyReviewer?.effort ?? config.codexEffort,
+        extraArgs: config.codexExtraArgs,
+        timeoutMs: effectiveTimeoutMs,
+      },
+      options.runner
+    );
+  } else if (
+    config.agyMode === "cli" &&
+    (effectiveAgentConfigs.agyReviewer ||
       reviewerModel !== plannerModel ||
-      reviewerEffort !== plannerEffort
-    ) {
-      agyReviewer = new AgyCliAdapter(
-        {
-          bin: config.agyBin,
-          offload:true,
-          model: reviewerModel,
-          effort: reviewerEffort,
-          extraArgs: config.agyExtraArgs,
-          timeoutMs: effectiveTimeoutMs,
-        },
-        options.runner
-      );
-    }
+      reviewerEffort !== plannerEffort)
+  ) {
+    agyReviewer = new AgyCliAdapter(
+      {
+        bin: config.agyBin,
+        offload:true,
+        model: reviewerModel,
+        effort: reviewerEffort,
+        extraArgs: config.agyExtraArgs,
+        timeoutMs: effectiveTimeoutMs,
+      },
+      options.runner
+    );
   }
 
   let codex: CodexAdapter;
-  if (config.codexMode === "api") {
+  if (config.workerRuntime === "claude") {
+    codex = new ClaudeCliAdapter(
+      {
+        bin: config.claudeBin,
+        model: effectiveAgentConfigs.codexWorker?.model ?? config.claudeModel,
+        effort: effectiveAgentConfigs.codexWorker?.effort ?? config.claudeEffort,
+        extraArgs: config.claudeExtraArgs,
+        timeoutMs: effectiveTimeoutMs,
+      },
+      options.runner
+    );
+  } else if (config.codexMode === "api") {
     throw new UnsupportedAdapterModeError("codex", config.codexMode);
   } else if (config.codexMode === "mock") {
     codex = new MockCodexAdapter();

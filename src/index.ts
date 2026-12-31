@@ -1,10 +1,18 @@
-export { loadEnvConfig, parseVerifyCommands, splitArgsString } from "./config/env.js";
+export {
+  ReviewerRuntimeSchema,
+  WorkerRuntimeSchema,
+  loadEnvConfig,
+  parseVerifyCommands,
+  splitArgsString,
+} from "./config/env.js";
 export type {
   AdapterMode,
   CheckpointerProvider,
   CodexSandboxMode,
   EnvConfig,
   LogFormat,
+  ReviewerRuntime,
+  WorkerRuntime,
 } from "./config/env.js";
 export {
   DEFAULT_MODEL_TIERS,
@@ -59,6 +67,8 @@ export type {
 
 export { AgyCliAdapter } from "./adapters/agyCliAdapter.js";
 export type { AgyCliAdapterOptions } from "./adapters/agyCliAdapter.js";
+export { ClaudeCliAdapter } from "./adapters/claudeCliAdapter.js";
+export type { ClaudeCliAdapterOptions } from "./adapters/claudeCliAdapter.js";
 export { CodexCliAdapter } from "./adapters/codexCliAdapter.js";
 export type { CodexCliAdapterOptions } from "./adapters/codexCliAdapter.js";
 export { createAdapters } from "./adapters/factory.js";
@@ -100,6 +110,7 @@ export type {
   CodexAdapter,
   CodexExecuteRequest,
   PlanRequest,
+  ReviewerAdapter,
   ReviewRequest,
   SubprocessRunnerFn,
   Verifier,

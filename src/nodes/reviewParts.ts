@@ -1,5 +1,5 @@
 import {taskWithSpec} from "../state/clarification.js";
-import type { AgyAdapter, Verifier } from "../adapters/types.js";
+import type { ReviewerAdapter, Verifier } from "../adapters/types.js";
 import type {
   WorkflowState,
   WorkflowStateUpdate,
@@ -15,7 +15,7 @@ export function reviewTarget(state: WorkflowState) {
     : "agy_reviewer";
 }
 
-export function reviewPart(agy: AgyAdapter, verifier: Verifier) {
+export function reviewPart(agy: ReviewerAdapter, verifier: Verifier) {
   return async (
     state: WorkflowState,
     config: { signal?: AbortSignal },
