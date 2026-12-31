@@ -378,7 +378,7 @@ git commit -m "feat(epic): import markdown checklists into reviewable Epic draft
     - `review(input: ReviewRequest, signal?: AbortSignal): Promise<Review>`
 - Consumes: `runSubprocess`, `runWithSchemaRetry`, `toStrictJsonSchema`, `withTempRunDir`, `rulesPrompt`, `epicNotesPrompt`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 - Trong `tests/adapters/cliAdapters.test.ts`:
   - `ClaudeCliAdapter.execute` gọi `claude -p --output-format json --json-schema ...`, parse structured output hợp lệ, đóng stdin và chạy qua `runSubprocess`.
@@ -390,19 +390,19 @@ git commit -m "feat(epic): import markdown checklists into reviewable Epic draft
   - `WORKER_RUNTIME=claude` / `REVIEWER_RUNTIME=claude` parse hợp lệ; giá trị lạ bị từ chối.
   - Khi `dryRun: true`, `createAdapters` vẫn trả mock adapters kể cả khi cấu hình `WORKER_RUNTIME=claude`.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `npx vitest run tests/adapters/cliAdapters.test.ts --silent --reporter=dot`
 Expected: FAIL (`ClaudeCliAdapter` chưa tồn tại).
 
-- [ ] **Step 3: Implement `ClaudeCliAdapter` and wire runtime selection**
+- [x] **Step 3: Implement `ClaudeCliAdapter` and wire runtime selection**
 
 - Tạo `src/adapters/claudeCliAdapter.ts` dùng `runWithSchemaRetry`, `withTempRunDir`, `runSubprocess` (`shell: false`, đóng `stdin`), unwrap envelope JSON từ `claude -p --output-format json`.
 - Bổ sung env vars trong `src/config/env.ts` và tài liệu hóa trong `.env.example`.
 - Cập nhật `src/adapters/factory.ts`, `src/adapters/types.ts`, `src/server/modelCatalog.ts`, `src/index.ts`.
 - Giữ nguyên đường dẫn mặc định (`codex` worker + `agy` reviewer) khi không đặt biến mới.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run tests/adapters/cliAdapters.test.ts --silent --reporter=dot`
 Then run: `npx vitest run tests/config/env.test.ts --silent --reporter=dot`
