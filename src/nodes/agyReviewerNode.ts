@@ -14,6 +14,7 @@ import {
 
 export interface AgyReviewerNodeDeps {
   offload?:boolean;
+  epicNotes?: () => string[];
   agy: AgyAdapter;
   verifier?:Verifier;
   finalReview?:boolean;
@@ -33,6 +34,7 @@ export function createAgyReviewerNode(deps: AgyReviewerNodeDeps) {
       {
         task: taskWithSpec(state),
           rules:state.rules,
+          epicNotes: deps.epicNotes?.(),
         repoPath: state.repoPath,
         plan: state.plan,
         diff: synthesis(state),

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RemediationLevelSchema } from "../nodes/lessons.js";
 
 export function normalizeRelativeRepoPath(input: string): string {
   const trimmed = input.trim();
@@ -114,6 +115,7 @@ export const CodexExecutionSchema = z.object({
   status: z.enum(["COMPLETED", "PARTIAL", "FAILED"]),
   summary: z.string().min(1),
   modifiedFiles: z.array(z.string()),
+  learned: z.string().trim().min(1).max(240).optional(),
 });
 export type CodexExecution = z.infer<typeof CodexExecutionSchema>;
 
@@ -188,6 +190,7 @@ export const ReviewSchema = z.object({
   decision: z.enum(["APPROVE", "REVISE", "BLOCKED"]),
   issues: z.array(z.string()),
   instructions: z.string(),
+  remediationLevel: RemediationLevelSchema.optional(),
 });
 export const PartReviewSchema = ReviewSchema.extend({partId:z.string().min(1)});
 export type Review = z.infer<typeof ReviewSchema> & {partId?:string};

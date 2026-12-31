@@ -152,6 +152,12 @@ export interface Review {
   decision: "APPROVE" | "REVISE" | "BLOCKED";
   issues: string[];
   instructions: string;
+  remediationLevel?:
+    | "codebase"
+    | "static_check"
+    | "project_rule"
+    | "skill"
+    | "human_note";
 }
 
 export interface HistoryEntry {
@@ -254,6 +260,9 @@ export interface VisitedEdge {
 export interface RunSnapshot {
   interview?:{mode:ClarificationMode;limit:number};
   queueHold?:boolean;
+  parked?:boolean;
+  parkedReason?:string;
+  unparkedAt?:string;
   retired?:boolean;
   proposal?:unknown;
   epic?:{parent?:{threadId:string;revision:number};id:string;version:string;title:string;target:string;key:string;depends:string[];files:string[];resources:string[];criteria:string[];replacedBy?:string;replaces?:string;slots:number;overall?:{sha:string;passed:boolean;summary:string}};

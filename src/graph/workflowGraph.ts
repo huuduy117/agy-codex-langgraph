@@ -45,6 +45,7 @@ export interface WorkflowGraphDeps {
   meter?:import("../observability/metrics.js").Meter;
   rules?: RulesOptions;
   epic?: { files: string[]; criteria: string[] };
+  epicNotes?: () => string[];
   integration?: IntegrationOptions;
   agy: AgyAdapter;
   agyReviewer?: AgyAdapter;
@@ -117,6 +118,7 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
         draft:deps.draft,
         agy: deps.agy,
         criteria: deps.epic?.criteria,
+        epicNotes: deps.epicNotes,
         logger,
         repoContextCollector: deps.repoContextCollector,
       }),
@@ -157,6 +159,7 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
       checked(
         createCodexWorkerNode({
           offload:deps.offload,
+          epicNotes: deps.epicNotes,
           codex: deps.codex,
           verifier: deps.verifier,
           logger,
@@ -175,6 +178,7 @@ export function createWorkflowGraph(deps: WorkflowGraphDeps) {
       checked(
         createAgyReviewerNode({
           offload:deps.offload,
+          epicNotes: deps.epicNotes,
           finalReview: !!deps.integration,
           verifier: deps.verifier,
           agy: deps.agyReviewer ?? deps.agy,

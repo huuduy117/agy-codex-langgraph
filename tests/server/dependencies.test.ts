@@ -223,3 +223,51 @@ it("restricts slots: 2 to tasks with automated verification and preserves option
   expect(expanded[1]?.tier).toBeUndefined();
   expect(expanded[1]?.agentConfigs).toEqual(job("seed").snapshot.agentConfigs);
 });
+
+it("allows parked isolated tasks to unblock independent isolated work while preserving conflicts and unpark priority", () => {
+  // Case 1: independent isolated paused+parked A (even with slots: 1) does not block isolated queued B
+  const a = job("A");
+  a.snapshot.epic!.slots = 1;
+  a.snapshot.runStatus = "paused";
+  a.snapshot.parked = true;
+  const b = job("B");
+  b.snapshot.epic!.slots = 1;
+  expect(nextTask([a, b], "ws")).toBe(b);
+
+  // Case 2a: dependent queued B stays blocked
+  const bDep = job("B", ["A"]);
+  bDep.snapshot.epic!.slots = 1;
+  expect(nextTask([a, bDep], "ws")).toBeUndefined();
+
+  // Case 2b: overlapping files or resources (case-insensitive) stays blocked
+  const bFile = job("B", [], ["a.TS"], ["B"]);
+  bFile.snapshot.epic!.slots = 1;
+  expect(nextTask([a, bFile], "ws")).toBeUndefined();
+  const bRes = job("B", [], ["B.ts"], ["a"]);
+  bRes.snapshot.epic!.slots = 1;
+  expect(nextTask([a, bRes], "ws")).toBeUndefined();
+
+  // Case 2c: non-isolated A or B never jumps the queue
+  const aShared = job("A");
+  aShared.snapshot.epic!.slots = 1;
+  aShared.snapshot.runStatus = "paused";
+  aShared.snapshot.parked = true;
+  aShared.snapshot.isolate = false;
+  expect(nextTask([aShared, b], "ws")).toBeUndefined();
+  const bShared = job("B");
+  bShared.snapshot.epic!.slots = 1;
+  bShared.snapshot.isolate = false;
+  expect(nextTask([a, bShared], "ws")).toBeUndefined();
+
+  // Case 3: unparked queued C gets priority over earlier queued D
+  const d = job("D");
+  const c = job("C");
+  c.snapshot.unparkedAt = "2026-12-31T00:00:01.000Z";
+  expect(nextTask([d, c], "ws")).toBe(c);
+
+  // Case 4: legacy paused snapshot without parked fields still blocks queue (slots: 1)
+  const legacy = job("L");
+  legacy.snapshot.epic!.slots = 1;
+  legacy.snapshot.runStatus = "paused";
+  expect(nextTask([legacy, b], "ws")).toBeUndefined();
+});

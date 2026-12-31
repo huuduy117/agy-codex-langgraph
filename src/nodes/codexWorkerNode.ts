@@ -10,6 +10,7 @@ import type { CodexExecution } from "../state/schemas.js";
 
 export interface CodexWorkerNodeDeps {
   offload?:boolean;
+  epicNotes?: () => string[];
   codex: CodexAdapter;
   verifier: Verifier;
   logger: WorkflowLogger;
@@ -33,6 +34,7 @@ export function createCodexWorkerNode(deps: CodexWorkerNodeDeps) {
           task: taskWithSpec(state),
           phase:deps.offload?"implementation":undefined,
           rules:state.rules,
+          epicNotes: deps.epicNotes?.(),
           repoPath: state.repoPath,
           plan: state.plan,
           iteration: nextIteration,

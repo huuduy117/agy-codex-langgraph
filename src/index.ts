@@ -131,6 +131,16 @@ export {
   withStepTelemetry,
 } from "./observability/logger.js";
 export type { StepLogEvent, WorkflowLogger } from "./observability/logger.js";
+export {
+  MAX_EPIC_NOTES,
+  MAX_EPIC_NOTES_BYTES,
+  REMEDIATION_LEVELS,
+  RemediationLevelSchema,
+  collectEpicLearnedNotes,
+  collectEpicNotes,
+  epicNotesPrompt,
+} from "./nodes/lessons.js";
+export type { RemediationLevel } from "./nodes/lessons.js";
 
 export {
   routeAfterEscalation,

@@ -7,6 +7,8 @@ import {Meter,uncertain,report,type Metrics,type BudgetInterrupt} from "./observ
 import {recordTiming} from "./observability/logger.js";
 import {readRules,RulesDecision,type RulesInterrupt} from "./nodes/projectRules.js";
 import {EpicSchema,draftEpic,expandEpic,integrated,replacement,type Membership} from "./server/epic.js";
+import {checklistToEpicDraft,parseMarkdownChecklist} from "./server/checklistImport.js";
+import {collectEpicLearnedNotes} from "./nodes/lessons.js";
 import {collectRepoContext} from "./nodes/agyPlannerNode.js";
 import {gitAt,taskEnv,planTree,provisionTree,validateTree,sourceDirty,cleanupTree,type TaskTree} from "./server/worktree.js";
 import { inspectRecovery, processStillRunning } from "./server/recovery.js";
@@ -114,6 +116,9 @@ export interface RunSnapshot {
   interview?:{mode:z.infer<typeof Mode>;limit:number};
   epic?:Membership;
   queueHold?:boolean;
+  parked?:boolean;
+  parkedReason?:string;
+  unparkedAt?:string;
   installDependencies?:boolean;
   isolate?:boolean;
   allowDirtyBase?:boolean;
@@ -488,7 +493,7 @@ export async function createWorkflowServer(
   function announce(run: RunSnapshot) {
     if (!subscribers.size) return;
     const { threadId, queueId, queuePaused, runStatus, activeNode, updatedAt } = run;
-    const message = JSON.stringify({ threadId, queueId, queuePaused, runStatus, activeNode, updatedAt, epic:run.epic, queueHold:run.queueHold });
+    const message = JSON.stringify({ threadId, queueId, queuePaused, runStatus, activeNode, updatedAt, epic:run.epic, queueHold:run.queueHold, parked:run.parked });
     for (const subscriber of subscribers) subscriber.write("data: " + message + "\n\n");
   }
 
@@ -622,6 +627,7 @@ export async function createWorkflowServer(
       interview:snapshot.interview,
       rules:!snapshot.dryRun&&envConfig.rulePolicies?{policies:envConfig.rulePolicies,source:snapshot.repoPath}:undefined,
       epic:snapshot.epic,
+      epicNotes:snapshot.epic?()=>collectEpicLearnedNotes(Array.from(sessions.values(),s=>s.snapshot),snapshot):undefined,
       integration:snapshot.finalReview?{paused:()=>queuePaused(snapshot.queueId),tree:()=>snapshot.worktree!,install:snapshot.installDependencies,runner,maxDiffChars:envConfig.maxDiffChars}:undefined,
       agy: wrappedAdapters.agy,
       agyReviewer: wrappedAdapters.agyReviewer,
@@ -985,6 +991,51 @@ export async function createWorkflowServer(
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/epics/import-checklist") {
+        let body: unknown;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : "Invalid JSON body",
+          });
+          return;
+        }
+        const schema = z
+          .object({
+            markdown: z.string().min(1),
+            files: z.array(z.string().trim().min(1)).min(1).max(200),
+            id: z.string().trim().min(1).max(64).optional(),
+          })
+          .strict();
+        const parsedBody = schema.safeParse(body);
+        if (!parsedBody.success) {
+          sendJson(res, 400, {
+            error: "Invalid checklist import payload",
+            issues: formatZodIssues(parsedBody.error),
+          });
+          return;
+        }
+        try {
+          const parsed = parseMarkdownChecklist(parsedBody.data.markdown);
+          const draft = checklistToEpicDraft(
+            parsed,
+            parsedBody.data.id ?? randomUUID(),
+            parsedBody.data.files,
+          );
+          sendJson(res, 200, {
+            draft,
+            skippedDone: parsed.skippedDone,
+            parkedCount: parsed.parkedItems.length,
+          });
+        } catch (err) {
+          sendJson(res, 400, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+
       const planning=pathname==="/api/epics/plan";
       if (req.method === "POST" && (planning||pathname === "/api/runs")) {
         let body: unknown;
@@ -1164,7 +1215,7 @@ export async function createWorkflowServer(
         return;
       }
 
-      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(events|resume|stop|logs|recovery|cleanup|replace|report|history|retire|targeted))?$/.exec(
+      const runMatch = /^\/api\/runs\/([^/]+)(?:\/(events|resume|stop|logs|recovery|cleanup|replace|report|history|retire|targeted|park))?$/.exec(
         pathname
       );
 
@@ -1322,6 +1373,41 @@ export async function createWorkflowServer(
           return sendJson(res, 202, {threadId, status:"running"});
         }
 
+        if (subRoute === "park" && req.method === "POST") {
+          const run = session.snapshot;
+          if (run.runStatus !== "paused" || !run.isolate) {
+            return sendJson(res, 409, {
+              error: "Only a paused isolated task can be parked.",
+            });
+          }
+          let body: unknown = {};
+          try {
+            const raw = await readJsonBody(req);
+            if (raw && typeof raw === "object") body = raw;
+          } catch (err) {
+            return sendJson(res, 400, {
+              error: err instanceof Error ? err.message : "Invalid JSON body",
+            });
+          }
+          const parsed = z
+            .object({ reason: z.string().trim().max(500).optional() })
+            .safeParse(body);
+          if (!parsed.success) {
+            return sendJson(res, 400, {
+              error: "Invalid park payload",
+              issues: formatZodIssues(parsed.error),
+            });
+          }
+          run.parked = true;
+          run.parkedReason = parsed.data.reason;
+          run.updatedAt = new Date().toISOString();
+          store.save(run);
+          publish(session, "snapshot", run);
+          announce(run);
+          dispatch(run.queueId);
+          return sendJson(res, 200, { ok: true, snapshot: run });
+        }
+
         if (subRoute === "resume" && req.method === "POST") {
           if (
             session.snapshot.runStatus !== "paused" ||
@@ -1355,6 +1441,14 @@ export async function createWorkflowServer(
           if (session.snapshot.runStatus !== "paused" || session.snapshot.pendingInterrupt !== pending || (session.snapshot.epic&&queuePaused(session.snapshot.queueId))) {
             return sendJson(res, 409, { error: "This decision has already been handled." });
           }
+          const clearParked = () => {
+            if (session!.snapshot.parked) {
+              session!.snapshot.parked = false;
+              delete session!.snapshot.parkedReason;
+              session!.snapshot.unparkedAt = new Date().toISOString();
+              store.save(session!.snapshot);
+            }
+          };
           const pendingType = session.snapshot.pendingInterrupt.type;
           if(pending.type==="ci"){
             if(session.workers.size)return sendJson(res,409,{error:"Wait for the active check."});
@@ -1367,6 +1461,7 @@ export async function createWorkflowServer(
             catch(e){return sendJson(res,e instanceof z.ZodError?400:409,{error:"Provide current CI evidence for the reviewed commit."});}
             if(session.snapshot.pendingInterrupt!==pending || session.snapshot.runStatus!=="paused")
               return sendJson(res,409,{error:"CI decision already handled."});
+            clearParked();
             session.execution=executeRun(session,new Command({resume:choice}));
             return sendJson(res,202,{threadId,status:"running"});
           }
@@ -1377,6 +1472,7 @@ export async function createWorkflowServer(
               return sendJson(res,409,{error:"The question has changed. Refresh the run."});
             try{applyChoice(session.snapshot.state.clarification!,parsed.data);}
             catch{return sendJson(res,400,{error:"Invalid answer or revision target"});}
+            clearParked();
             await new Promise<void>((resolve,reject)=>{
               session.execution=executeRun(session,new Command({resume:parsed.data}),resolve);
               session.execution.then(resolve,reject);
@@ -1412,6 +1508,8 @@ export async function createWorkflowServer(
             return;
           }
 
+          clearParked();
+
           session.execution = executeRun(
             session,
             new Command({ resume: validation.data })
@@ -1433,6 +1531,8 @@ export async function createWorkflowServer(
           const queued = run.runStatus === "queued";
           run.runStatus = wasRunning ? "stopping" : "stopped";
           run.queueHold=false;
+          run.parked=false;
+          delete run.parkedReason;
           run.queuePaused = (!queued||!!run.epic) && !wasRunning;
           run.pendingInterrupt = null;
           run.updatedAt = new Date().toISOString();

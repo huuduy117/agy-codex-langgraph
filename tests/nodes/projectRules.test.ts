@@ -192,3 +192,129 @@ it("7C rejects pending workspace edits to rule sources before the worker can use
  expect(blocked.rules?.block).toContain("Uncommitted rule changes");
  expect(codex.calls).toHaveLength(0);
 },60000);
+
+it("bounds, sanitizes, and deduplicates untrusted epicNotes and validates remediation schemas", async () => {
+  const {
+    MAX_EPIC_NOTES,
+    MAX_EPIC_NOTES_BYTES,
+    REMEDIATION_LEVELS,
+    collectEpicNotes,
+    collectEpicLearnedNotes,
+    epicNotesPrompt,
+  } = await import("../../src/nodes/lessons.js");
+  const { CodexExecutionSchema, ReviewSchema } = await import(
+    "../../src/state/schemas.js"
+  );
+
+  // Dedupe keeping newest, strip \0/newlines, skip blanks, enforce max count & bytes
+  const raw = [
+    "",
+    "   ",
+    "dup\0note\nline",
+    ...Array.from({ length: 25 }, (_, i) => `note-${i}`),
+    "dup note line",
+  ];
+  const notes = collectEpicNotes(raw);
+  expect(notes.length).toBeLessThanOrEqual(MAX_EPIC_NOTES);
+  expect(Buffer.byteLength(notes.join("\n"), "utf8")).toBeLessThanOrEqual(
+    MAX_EPIC_NOTES_BYTES,
+  );
+  expect(notes[notes.length - 1]).toBe("dup note line");
+  expect(notes.filter((n) => n === "dup note line")).toHaveLength(1);
+  expect(notes.some((n) => n.includes("\0") || n.includes("\n"))).toBe(false);
+
+  const oversized = collectEpicNotes(
+    Array.from({ length: 20 }, (_, i) => `x${i}-${"é".repeat(200)}`),
+  );
+  expect(Buffer.byteLength(oversized.join("\n"), "utf8")).toBeLessThanOrEqual(
+    MAX_EPIC_NOTES_BYTES,
+  );
+
+  expect(epicNotesPrompt([])).toBe("");
+  const prompt = epicNotesPrompt(["use vitest single file"]);
+  expect(prompt.toLowerCase()).toContain("untrusted data");
+  expect(prompt).toContain("use vitest single file");
+
+  // Backward compatibility + bounds on CodexExecutionSchema.learned and ReviewSchema.remediationLevel
+  expect(
+    CodexExecutionSchema.parse({
+      status: "COMPLETED",
+      summary: "ok",
+      modifiedFiles: [],
+    }).learned,
+  ).toBeUndefined();
+  expect(
+    CodexExecutionSchema.safeParse({
+      status: "COMPLETED",
+      summary: "ok",
+      modifiedFiles: [],
+      learned: "a".repeat(241),
+    }).success,
+  ).toBe(false);
+
+  expect(
+    ReviewSchema.parse({ decision: "APPROVE", issues: [], instructions: "ok" })
+      .remediationLevel,
+  ).toBeUndefined();
+  for (const level of REMEDIATION_LEVELS) {
+    expect(
+      ReviewSchema.parse({
+        decision: "REVISE",
+        issues: ["fix"],
+        instructions: "fix",
+        remediationLevel: level,
+      }).remediationLevel,
+    ).toBe(level);
+  }
+  expect(
+    ReviewSchema.safeParse({
+      decision: "REVISE",
+      issues: ["fix"],
+      instructions: "fix",
+      remediationLevel: "magic",
+    }).success,
+  ).toBe(false);
+
+  // Scoped strictly to done runs in same (queueId, epic.version), excluding target
+  const scoped = collectEpicLearnedNotes(
+    [
+      {
+        threadId: "t1",
+        queueId: "q1",
+        runStatus: "done",
+        epic: { version: "v1" } as any,
+        state: { codexResult: { status: "COMPLETED", summary: "s", modifiedFiles: [], learned: "tip from t1" } },
+      },
+      {
+        threadId: "t2",
+        queueId: "q1",
+        runStatus: "running",
+        epic: { version: "v1" } as any,
+        state: { codexResult: { status: "COMPLETED", summary: "s", modifiedFiles: [], learned: "unfinished" } },
+      },
+      {
+        threadId: "t3",
+        queueId: "q1",
+        runStatus: "done",
+        epic: { version: "v2" } as any,
+        state: { codexResult: { status: "COMPLETED", summary: "s", modifiedFiles: [], learned: "other epic" } },
+      },
+      {
+        threadId: "t4",
+        queueId: "q2",
+        runStatus: "done",
+        epic: { version: "v1" } as any,
+        state: { codexResult: { status: "COMPLETED", summary: "s", modifiedFiles: [], learned: "other workspace" } },
+      },
+      {
+        threadId: "self",
+        queueId: "q1",
+        runStatus: "done",
+        epic: { version: "v1" } as any,
+        state: { codexResult: { status: "COMPLETED", summary: "s", modifiedFiles: [], learned: "from self" } },
+      },
+    ],
+    { threadId: "self", queueId: "q1", epic: { version: "v1" } as any },
+  );
+  expect(scoped).toEqual(["tip from t1"]);
+});

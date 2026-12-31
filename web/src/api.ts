@@ -119,6 +119,18 @@ export async function resumeRun(
   return handleJson<{ threadId: string; status: string }>(res);
 }
 
+export async function parkRun(
+  threadId: string,
+  reason?: string
+): Promise<{ ok: boolean; snapshot: RunSnapshot }> {
+  const res = await fetch(`/api/runs/${encodeURIComponent(threadId)}/park`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(reason ? { reason } : {}),
+  });
+  return handleJson<{ ok: boolean; snapshot: RunSnapshot }>(res);
+}
+
 export async function stopRun(
   threadId: string
 ): Promise<{ threadId: string; status: string }> {

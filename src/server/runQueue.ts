@@ -20,6 +20,43 @@ export async function workspaceKey(repoPath: string, dryRun: boolean) {
     .digest("hex");
 }
 
+function isParkedIsolated(run: RunSnapshot): boolean {
+  return (
+    run.runStatus === "paused" && Boolean(run.parked) && Boolean(run.isolate)
+  );
+}
+
+function conflictsWithParked(
+  candidate: RunSnapshot,
+  parkedRun: RunSnapshot,
+): boolean {
+  if (!candidate.isolate || !parkedRun.isolate) return true;
+  if (
+    candidate.epic?.depends.includes(parkedRun.threadId) ||
+    parkedRun.epic?.depends.includes(candidate.threadId)
+  ) {
+    return true;
+  }
+  const parkedKeys = new Set(
+    [
+      ...(parkedRun.epic?.files ?? []),
+      ...(parkedRun.epic?.resources ?? []),
+    ].map((v) => v.toLowerCase()),
+  );
+  const candidateKeys = [
+    ...(candidate.epic?.files ?? []),
+    ...(candidate.epic?.resources ?? []),
+  ];
+  if (
+    parkedKeys.size === 0 ||
+    candidateKeys.length === 0 ||
+    candidateKeys.some((v) => parkedKeys.has(v.toLowerCase()))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 // Map insertion order is restored from SQLite rowid, including after a restart.
 export function nextTask<T extends { snapshot: RunSnapshot }>(
   sessions: Iterable<T>,
@@ -37,17 +74,31 @@ export function nextTask<T extends { snapshot: RunSnapshot }>(
     )
   )
     return;
-  const active = local.filter((s) =>
-    ["running", "paused", "interrupted", "stopping"].includes(
-      s.snapshot.runStatus,
-    ),
+  const parked = local.filter((s) => isParkedIsolated(s.snapshot));
+  const active = local.filter(
+    (s) =>
+      ["running", "paused", "interrupted", "stopping"].includes(
+        s.snapshot.runStatus,
+      ) && !isParkedIsolated(s.snapshot),
   );
   if (active.length >= 2) return;
   const byId = new Map(local.map((s) => [s.snapshot.threadId, s.snapshot]));
-  for (const item of local) {
+  const queued = local
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => item.snapshot.runStatus === "queued")
+    .sort((a, b) => {
+      const aUnpark = a.item.snapshot.unparkedAt;
+      const bUnpark = b.item.snapshot.unparkedAt;
+      if (aUnpark && bUnpark) {
+        return aUnpark < bUnpark ? -1 : aUnpark > bUnpark ? 1 : a.index - b.index;
+      }
+      if (aUnpark) return -1;
+      if (bUnpark) return 1;
+      return a.index - b.index;
+    });
+  for (const { item } of queued) {
     const run = item.snapshot,
       epic = run.epic;
-    if (run.runStatus !== "queued") continue;
     if (
       epic &&
       !epic.depends.every((id) => {
@@ -60,6 +111,7 @@ export function nextTask<T extends { snapshot: RunSnapshot }>(
       })
     )
       continue;
+    if (parked.some((p) => conflictsWithParked(run, p.snapshot))) continue;
     if (!active.length) return item;
     const other = active[0]!.snapshot,
       b = other.epic;

@@ -13,6 +13,7 @@ export type SubprocessRunnerFn = (
 
 export interface PlanRequest {
   rules?:import("../nodes/projectRules.js").ProjectRules|null;
+  epicNotes?: string[];
   task: string;
   repoPath: string;
   repoContext: string;
@@ -20,6 +21,7 @@ export interface PlanRequest {
 
 export interface ReviewRequest {
   rules?:import("../nodes/projectRules.js").ProjectRules|null;
+  epicNotes?: string[];
   partId?:string;
   task: string;
   repoPath: string;
@@ -34,6 +36,7 @@ export interface ReviewRequest {
 export interface CodexExecuteRequest {
   phase?:"tests"|"implementation";
   rules?:import("../nodes/projectRules.js").ProjectRules|null;
+  epicNotes?: string[];
   task: string;
   repoPath: string;
   plan: Plan;

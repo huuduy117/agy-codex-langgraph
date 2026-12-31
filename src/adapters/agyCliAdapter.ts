@@ -1,4 +1,5 @@
 import {rulesPrompt} from "../nodes/projectRules.js";
+import {epicNotesPrompt} from "../nodes/lessons.js";
 import type { z } from "zod";
 import {Reply, ReaderReply, type ClarifyRequest} from "../state/clarification.js";
 import { writeFile } from "node:fs/promises";
@@ -61,6 +62,7 @@ function buildPlanPrompt(input: PlanRequest, retryFeedback?: string): string {
     "=== TASK ===",
     input.task,
     rulesPrompt(input.rules),
+    epicNotesPrompt(input.epicNotes),
     "",
     "=== REPOSITORY CONTEXT ===",
     input.repoContext || "(empty repository context)",
@@ -94,12 +96,14 @@ function buildReviewPrompt(
     "- Probe edge cases: empty/large input, concurrent execution, mid-flight failures, and legacy data or old checkpoints.",
     "- Mutation & test-quality check: return \"REVISE\" if a test would still pass with the bug restored or if assertions were weakened.",
     "- Reject workarounds and duplicated patterns even when deterministic checks pass.",
+    "- Optionally include `remediationLevel` (`codebase | static_check | project_rule | skill | human_note`) when recommending the lowest durable layer for a systemic fix.",
     "",
     `Iteration: ${input.iteration} / ${input.maxIterations}`,
     "",
     "=== TASK ===",
     input.task,
     rulesPrompt(input.rules),
+    epicNotesPrompt(input.epicNotes),
     "",
     "=== ALLOWED FILES ===",
     input.plan.allowedFiles.join("\n"),

@@ -1,4 +1,5 @@
 import {rulesPrompt} from "../nodes/projectRules.js";
+import {epicNotesPrompt} from "../nodes/lessons.js";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { CodexSandboxMode } from "../config/env.js";
@@ -60,11 +61,12 @@ function buildCodexPrompt(
     "- Do NOT run git commit or modify git HEAD.",
     "- Extend existing repository patterns instead of adding a second implementation for the same behavior.",
     "- Fix root causes directly; do not add workarounds, fake data, or weakened tests.",
-    "- Finish by returning ONLY a JSON object matching the output schema (`status`, `summary`, `modifiedFiles`).",
+    "- Finish by returning ONLY a JSON object matching the output schema (`status`, `summary`, `modifiedFiles`, optional single-line `learned` <= 240 chars if a reusable repo pitfall or command was discovered).",
     "",
     "=== TASK ===",
     input.task,
     rulesPrompt(input.rules),
+    epicNotesPrompt(input.epicNotes),
     "",
     "=== PLAN STEPS ===",
     input.plan.steps.map((s, i) => `${i + 1}. ${s}`).join("\n"),

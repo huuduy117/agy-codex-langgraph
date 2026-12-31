@@ -19,6 +19,7 @@ export async function collectRepoContext(
 export interface AgyPlannerNodeDeps {
   draft?:boolean;
   criteria?: string[];
+  epicNotes?: () => string[];
   agy: AgyAdapter;
   logger: WorkflowLogger;
   repoContextCollector?: (repoPath: string, task: string) => Promise<string>;
@@ -45,6 +46,7 @@ export function createAgyPlannerNode(deps: AgyPlannerNodeDeps) {
         {
           task: (deps.draft?"Plan independently integrable tasks, one per step. ":"")+taskWithSpec(state),
           rules:state.rules,
+          epicNotes: deps.epicNotes?.(),
           repoPath: state.repoPath,
           repoContext,
         },

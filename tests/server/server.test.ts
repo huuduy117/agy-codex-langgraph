@@ -475,6 +475,50 @@ it("serializes a worktree, keeps the interrupt across restart and only resumes i
   await waitForRunStatus(baseUrl, cancel.threadId, ["stopped"]);
 });
 
+it("rejects parking non-isolated or non-paused runs and persists parked metadata on RunStore", async () => {
+  const dbPath = path.join(await tempWorkspace(), "park.db");
+  const { baseUrl } = await startTestServer({ databasePath: dbPath });
+  const created = await (
+    await post(baseUrl, "runs", {
+      task: "Dry run non-isolated",
+      autoApprovePlan: false,
+      dryRun: true,
+    })
+  ).json();
+  const resRunning = await post(baseUrl, "runs/" + created.threadId + "/park", {
+    reason: "too early",
+  });
+  expect(resRunning.status).toBe(409);
+
+  await waitForRunStatus(baseUrl, created.threadId, ["paused"]);
+  const resNonIsolated = await post(
+    baseUrl,
+    "runs/" + created.threadId + "/park",
+    { reason: "shared workspace" },
+  );
+  expect(resNonIsolated.status).toBe(409);
+
+  const { RunStore } = await import("../../src/persistence/runStore.js");
+  const mem = new RunStore(":memory:");
+  try {
+    mem.save({
+      ...created.run,
+      parked: true,
+      parkedReason: "waiting for design",
+    });
+    const legacy = { ...created.run, threadId: "legacy-id" };
+    mem.save(legacy);
+    const loaded = mem.load();
+    const parked = loaded.find((r) => r.threadId === created.threadId);
+    const old = loaded.find((r) => r.threadId === "legacy-id");
+    expect(parked?.parked).toBe(true);
+    expect(parked?.parkedReason).toBe("waiting for design");
+    expect(old?.parked).toBeUndefined();
+  } finally {
+    mem.saver.db.close();
+  }
+});
+
 it("stops an active task before opening the next slot", async () => {
   const {baseUrl} = await startTestServer({defaultStepDelayMs:500});
   const first = await (await post(baseUrl, "runs", {task:"A"})).json();

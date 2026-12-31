@@ -67,6 +67,7 @@ interface StudioPanelProps {
   onOpenFolderBrowser: () => void;
   onLaunchRun: () => Promise<void>;
   onResumeRun: (payload: Record<string, unknown>) => Promise<void>;
+  onParkRun?: () => Promise<void>;
   details: boolean;
   onToggleDetails: () => void;
   onCollapse: () => void;
@@ -635,6 +636,7 @@ export function StudioPanel({
   onOpenFolderBrowser,
   onLaunchRun,
   onResumeRun,
+  onParkRun,
   details,
   onToggleDetails,
   onCollapse,
@@ -781,6 +783,23 @@ export function StudioPanel({
         </div>
       </div>}
       {run?.queueHold&&<div className="hitl-card">Saved at checkpoint · waiting for Resume queue</div>}
+      {run?.runStatus === "paused" && Boolean(run.worktree) && run.pendingInterrupt && (
+        run.parked ? (
+          <div className="hitl-card" data-testid="parked-banner">
+            Parked · independent isolated tasks may proceed
+          </div>
+        ) : onParkRun ? (
+          <div className="hitl-actions" style={{ padding: "0 12px 8px" }}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void onParkRun().catch((error) => window.alert(String(error)))}
+            >
+              Park &amp; run next
+            </button>
+          </div>
+        ) : null
+      )}
       {run?.runStatus === "paused" && run.pendingInterrupt?.type === "final" && run.state.integration &&
         <FinalCard key={run.threadId+run.pendingInterrupt.version} run={run} submit={onResumeRun}/>}
       {run?.runStatus === "paused" && run.pendingInterrupt?.type === "quality" &&
@@ -808,7 +827,14 @@ export function StudioPanel({
                 </details>}
                 {run.state.review && activeWorkspace.path===run.repoPath && <details className="inspect-section"><summary>Propose a project lesson</summary>
                   <p>Write a documentation proposal for review. No logs or prompts are copied.</p>
-                  <form onSubmit={e=>{e.preventDefault();const note=new FormData(e.currentTarget).get("lesson");onNewTask();onChangeDraft({task:"Propose documentation for review: "+note,dryRun:true,autoApprovePlan:false});}}>
+                  <form onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);const level=String(data.get("level")??"project_rule");const note=String(data.get("lesson")??"");onNewTask();onChangeDraft({task:`Propose documentation for review [${level}]: ${note}`,dryRun:true,autoApprovePlan:false});}}>
+                    <select className="field-select" name="level" aria-label="Remediation level" defaultValue={run.state.review.remediationLevel ?? "project_rule"}>
+                      <option value="codebase">codebase</option>
+                      <option value="static_check">static_check</option>
+                      <option value="project_rule">project_rule</option>
+                      <option value="skill">skill</option>
+                      <option value="human_note">human_note</option>
+                    </select>
                     <textarea className="field-textarea" name="lesson" required maxLength={3000} aria-label="Documentation proposal"/>
                     <button className="btn">Create draft</button>
                   </form>

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
@@ -15,7 +16,11 @@ import type {SubprocessRunnerFn} from "./adapters/types.js";
 import { planTree,provisionTree,sourceDirty,taskEnv,type TaskTree } from "./server/worktree.js";
 import {Meter,report,type BudgetInterrupt} from "./observability/metrics.js";
 import {RulesDecision,type RulesInterrupt} from "./nodes/projectRules.js";
-import {FinalDecision} from "./state/schemas.js";
+import { FinalDecision } from "./state/schemas.js";
+import {
+  checklistToEpicDraft,
+  parseMarkdownChecklist,
+} from "./server/checklistImport.js";
 import type {FinalInterrupt} from "./nodes/integration.js";
 import { createWorkflowGraph } from "./graph/workflowGraph.js";
 import type { QualityInterrupt } from "./nodes/qualityGate.js";
@@ -45,6 +50,8 @@ export interface CliOptions {
   autoApprove: boolean;
   maxIterations?: number;
   threadId?: string;
+  checklist?: string;
+  checklistFiles?: string[];
   help: boolean;
 }
 
@@ -82,6 +89,8 @@ export function formatCliHelp(): string {
     "  --clarification-max-rounds <1-64>     Maximum questions (default 8)",
     "  --max-iterations <n>                  Override MAX_ITERATIONS (positive integer)",
     "  --thread-id <id>                      Explicit LangGraph thread_id",
+    "  --checklist <path>                    Parse Markdown checklist into Epic draft JSON",
+    "  --checklist-files <csv>               Allowed files for --checklist draft (comma-separated)",
     "  -h, --help                            Show this help message",
   ].join("\n");
 }
@@ -156,6 +165,12 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       }
       case "--thread-id":
         opts.threadId = nextValue();
+        break;
+      case "--checklist":
+        opts.checklist = nextValue();
+        break;
+      case "--checklist-files":
+        opts.checklistFiles = splitCsv(nextValue());
         break;
       default:
         throw new Error(`Unknown CLI argument: "${arg}". Use --help for usage.`);
@@ -362,6 +377,19 @@ export async function runCli(
     const cliOpts = parseCliArgs(argv);
     if (cliOpts.help) {
       io.writeOut(formatCliHelp());
+      return 0;
+    }
+
+    if (cliOpts.checklist) {
+      const files = cliOpts.checklistFiles ?? [];
+      if (files.length === 0) {
+        io.writeErr("Missing --checklist-files <csv> for --checklist.");
+        return 1;
+      }
+      const markdown = await readFile(path.resolve(cliOpts.checklist), "utf8");
+      const parsed = parseMarkdownChecklist(markdown);
+      const draft = checklistToEpicDraft(parsed, randomUUID(), files);
+      io.writeOut(JSON.stringify(draft, null, 2));
       return 0;
     }
 

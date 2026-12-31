@@ -63,11 +63,13 @@ function Diagram({
               (id) => rows.find((item) => item.threadId === id)!,
             )
             .filter((job) => job.runStatus !== "done");
-          const status = r.queueHold
-            ? "Checkpoint"
-            : waiting.length
-              ? "Waiting for " + waiting.map((j) => j.epic!.key).join(", ")
-              : r.runStatus;
+          const status = r.parked
+            ? "Parked"
+            : r.queueHold
+              ? "Checkpoint"
+              : waiting.length
+                ? "Waiting for " + waiting.map((j) => j.epic!.key).join(", ")
+                : r.runStatus;
           return (
             <button
               className="btn epic-node"
@@ -99,6 +101,9 @@ export function EpicView({
   const [title, setTitle] = useState(""),
     [mode,setMode]=useState("off"),
     [draft, setDraft] = useState(""),
+    [checklistMd, setChecklistMd] = useState(""),
+    [checklistFiles, setChecklistFiles] = useState(""),
+    [checklistInfo, setChecklistInfo] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const groups = new Map<string, RunSnapshot[]>();
@@ -157,6 +162,50 @@ export function EpicView({
             Review the plan, dependencies and scopes. Set slots to 2 only for
             independent files and declared test resources. Criteria start at 1.
           </label>
+          <details>
+            <summary>Import Markdown checklist</summary>
+            <div className="field-group">
+              <textarea
+                className="field-textarea"
+                rows={4}
+                aria-label="Markdown checklist"
+                placeholder={"- [ ] First task\n  check: npm test -- unit\n- [x] Done task (skipped)"}
+                value={checklistMd}
+                onChange={(e) => setChecklistMd(e.target.value)}
+              />
+              <input
+                className="field-input"
+                aria-label="Checklist allowed files"
+                placeholder="src/a.ts, src/b.ts"
+                value={checklistFiles}
+                onChange={(e) => setChecklistFiles(e.target.value)}
+              />
+              <button
+                className="btn"
+                type="button"
+                disabled={busy || !checklistMd.trim() || !checklistFiles.trim()}
+                onClick={() =>
+                  void send(async () => {
+                    const files = checklistFiles
+                      .split(",")
+                      .map((f) => f.trim())
+                      .filter(Boolean);
+                    const result = await postEpic("/api/epics/import-checklist", {
+                      markdown: checklistMd,
+                      files,
+                    });
+                    setDraft(JSON.stringify(result.draft, null, 2));
+                    setChecklistInfo(
+                      `Imported draft · skipped ${String(result.skippedDone)} done · ${String(result.parkedCount)} marked [!] for review`,
+                    );
+                  })
+                }
+              >
+                Convert checklist to draft
+              </button>
+              {checklistInfo && <small>{checklistInfo}</small>}
+            </div>
+          </details>
           <textarea
             className="field-textarea"
             rows={12}

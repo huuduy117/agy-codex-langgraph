@@ -19,6 +19,7 @@ import {
   resumeQueue,
   subscribeQueues,
   resumeRun,
+  parkRun,
   stopRun,
   subscribeRunEvents,
 } from "./api";
@@ -431,6 +432,12 @@ export function App() {
     [activeRun,upsertRun]
   );
 
+  const handleParkRun = useCallback(async () => {
+    if (!activeRun) return;
+    const { snapshot } = await parkRun(activeRun.threadId);
+    upsertRun(snapshot);
+  }, [activeRun, upsertRun]);
+
   const handleStopRun = useCallback(async () => {
     if (!activeRun) return;
     try { await stopRun(activeRun.threadId); } catch (err) { setNotice(String(err)); }
@@ -699,6 +706,7 @@ export function App() {
           onOpenFolderBrowser={() => setWsBrowserOpen(true)}
           onLaunchRun={handleLaunchRun}
           onResumeRun={handleResumeRun}
+          onParkRun={handleParkRun}
           details={details}
           onToggleDetails={() => { setStudioCollapsed(false); setCenterTab("editor"); setDetails(v => !v); }}
           onCollapse={() => { setDetails(false); setStudioCollapsed(true); }}
