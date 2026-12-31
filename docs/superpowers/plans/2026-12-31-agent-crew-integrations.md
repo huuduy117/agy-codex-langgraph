@@ -204,7 +204,7 @@ git commit -m "feat(epic): restrict parallel slots to tasks with automated crite
   - Endpoint `POST /api/runs/:threadId/park` với body `{ reason?: string }` → `200 { ok: true, snapshot }` (trả `409` nếu `runStatus !== "paused"` hoặc `!isolate`).
 - Consumes: `nextTask` trong `src/server/runQueue.ts`, `integrated` trong `src/server/epic.ts`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 - Trong `tests/server/dependencies.test.ts`:
   - Case 1: Task A ở trạng thái `paused` với `parked: true` và `isolate: true`; Task B ở trạng thái `queued` với `isolate: true`, không phụ thuộc A, không trùng `files`/`resources` → `nextTask()` chọn Task B.
@@ -216,12 +216,12 @@ git commit -m "feat(epic): restrict parallel slots to tasks with automated crite
 - Trong `tests/server/server.test.ts`:
   - `POST /api/runs/:threadId/park` trả `409` khi run không ở `paused` hoặc `!isolate`; trả `200` và lưu SQLite khi hợp lệ; restart từ SQLite giữ nguyên `parked: true`.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `npx vitest run tests/server/dependencies.test.ts --silent --reporter=dot`
 Expected: FAIL tại các test `parked`.
 
-- [ ] **Step 3: Implement parked queue rules in `src/server/runQueue.ts`, `src/server.ts`, and UI**
+- [x] **Step 3: Implement parked queue rules in `src/server/runQueue.ts`, `src/server.ts`, and UI**
 
 - Trong `src/server/runQueue.ts`:
   - Tách các run `paused` có `parked: true && isolate: true` khỏi nhóm chặn toàn cục (chỉ chặn các task `queued` không có `isolate`, phụ thuộc vào task parked, hoặc giao nhau về `files`/`resources` — coi `files`/`resources` rỗng là xung đột bảo thủ đối với task không có metadata Epic, tức chỉ cho phép nhảy cóc nếu cả hai có `epic` và không trùng file/resource, HOẶC cả hai đều khác `repoPath`/`worktree` tách biệt và có khai báo phạm vi không giao nhau).
@@ -230,7 +230,7 @@ Expected: FAIL tại các test `parked`.
 - Trong `src/server.ts`: thêm `parked?: boolean`, `parkedReason?: string`, `unparkedAt?: string` vào `RunSnapshot`; thêm handler `POST /api/runs/:threadId/park` persist qua `RunStore.save()` rồi gọi `dispatch(run.queueId)`; khi resume task đang `parked`, clear `parked`, ghi `unparkedAt = new Date().toISOString()`.
 - Trong `web/src/components/StudioPanel.tsx` & `web/src/components/EpicView.tsx`: hiện nút **Park & run next** chỉ khi run `paused && isolate`, và badge `Parked` trên Epic node.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run tests/server/dependencies.test.ts --silent --reporter=dot`
 Then run: `npx vitest run tests/server/server.test.ts --silent --reporter=dot`
@@ -265,7 +265,7 @@ git commit -m "feat(queue): allow parking paused isolated tasks to run independe
   - `export function epicNotesPrompt(notes?: readonly string[] | null): string` (trả `""` nếu rỗng; nếu có, gắn header cảnh báo `untrusted data` tương tự `rulesPrompt`)
 - Consumes: `rulesPrompt` convention in `src/nodes/projectRules.ts`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 - Trong `tests/nodes/projectRules.test.ts`:
   - `collectEpicNotes` cắt còn tối đa 20 dòng và <= 4.000 byte UTF-8, loại bỏ dòng rỗng và trùng lặp.
@@ -275,12 +275,12 @@ git commit -m "feat(queue): allow parking paused isolated tasks to run independe
 - Trong `tests/server/dependencies.test.ts`:
   - Ghi chú `learned` từ task `done` trong Epic A (`queueId` X, `version` V1) chỉ được truyền vào các task thuộc cùng `(queueId X, version V1)`, không rò rỉ sang Epic khác (`version` V2) hoặc workspace khác (`queueId` Y).
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `npx vitest run tests/nodes/projectRules.test.ts --silent --reporter=dot`
 Expected: FAIL (module `src/nodes/lessons.ts` chưa tồn tại).
 
-- [ ] **Step 3: Implement `src/nodes/lessons.ts`, schema extensions, prompt injection, and Epic aggregation**
+- [x] **Step 3: Implement `src/nodes/lessons.ts`, schema extensions, prompt injection, and Epic aggregation**
 
 - Tạo `src/nodes/lessons.ts` với `REMEDIATION_LEVELS`, `RemediationLevelSchema`, `collectEpicNotes`, và `epicNotesPrompt`.
 - Cập nhật `src/state/schemas.ts`: thêm `learned: z.string().trim().min(1).max(240).optional()` vào `CodexExecutionSchema`, và `remediationLevel: RemediationLevelSchema.optional()` vào `ReviewSchema`.
@@ -288,7 +288,7 @@ Expected: FAIL (module `src/nodes/lessons.ts` chưa tồn tại).
 - Cập nhật `src/adapters/agyCliAdapter.ts` và `src/adapters/codexCliAdapter.ts`: chèn `epicNotesPrompt(input.epicNotes)` vào prompt sau `rulesPrompt(input.rules)`.
 - Cập nhật `src/server.ts`: hàm gom `learned` của các task `done` cùng `(queueId, epic.version)` bằng `collectEpicNotes`, truyền vào adapter request khi chạy task con và lưu `remediationLevel` khi tạo lesson draft.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `npx vitest run tests/nodes/projectRules.test.ts --silent --reporter=dot`
 Then run: `npx vitest run tests/server/dependencies.test.ts --silent --reporter=dot`
@@ -320,7 +320,7 @@ git commit -m "feat(lessons): add 5-level remediation taxonomy and bounded untru
   - `export function checklistToEpicDraft(parsed: ParsedChecklist, id: string, defaultFiles: readonly string[]): z.infer<typeof EpicSchema>`
 - Consumes: `EpicSchema` from `src/server/epic.ts`, `AllowedFilePathSchema` from `src/state/schemas.ts`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Tạo `tests/server/checklistImport.test.ts` kiểm tra:
 - Parse các dòng `- [ ]`, `- [x]` (bỏ qua, tăng `skippedDone`), `- [!]` (vào `parkedItems` với `needsReview: true`), và `* [ ]`.
@@ -329,19 +329,19 @@ Tạo `tests/server/checklistImport.test.ts` kiểm tra:
 - Ném lỗi rõ ràng khi số item chưa hoàn thành vượt quá `50` (khớp giới hạn `EpicSchema`).
 - `checklistToEpicDraft` tạo JSON pass `EpicSchema.parse` với `slots: 1` và `depends` tuần tự.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `npx vitest run tests/server/checklistImport.test.ts --silent --reporter=dot`
 Expected: FAIL (module chưa tồn tại).
 
-- [ ] **Step 3: Implement `src/server/checklistImport.ts`, API endpoint, CLI flag, and UI tab**
+- [x] **Step 3: Implement `src/server/checklistImport.ts`, API endpoint, CLI flag, and UI tab**
 
 - Tạo `src/server/checklistImport.ts` dùng regex dòng đơn an toàn (không dùng backtracking phức tạp), giới hạn 50 item hoạt động, giữ `check:` thuần text (`"Suggested check (manual review required, not auto-executed): ..."`).
 - Thêm `POST /api/epics/import-checklist` trong `src/server.ts` validate body bằng Zod (`{ markdown, files, id? }`), trả về `{ draft, skippedDone, parkedCount }` — **không tự enqueue**, người dùng vẫn xem lại và bấm Confirm.
 - Thêm nút/tab **Import Markdown checklist** trong `web/src/components/EpicView.tsx` đổ JSON kết quả vào ô draft hiện có.
 - Thêm flag `--checklist <path>` trong `src/cli.ts` đọc file UTF-8, in Epic draft JSON ra stdout.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `npx vitest run tests/server/checklistImport.test.ts --silent --reporter=dot`
 Expected: PASS.
