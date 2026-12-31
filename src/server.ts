@@ -248,7 +248,8 @@ function resolveRunAgentConfigs(
   const effective = resolveTierAgentConfigs(
     tier,
     overrides,
-    envConfig.modelTiers
+    envConfig.modelTiers,
+    envConfig
   );
   return {
     agyPlanner: {
@@ -256,12 +257,12 @@ function resolveRunAgentConfigs(
       effort: effective.agyPlanner?.effort ?? envConfig.agyEffort ?? null,
     },
     codexWorker: {
-      model: effective.codexWorker?.model ?? envConfig.codexModel ?? null,
-      effort: effective.codexWorker?.effort ?? envConfig.codexEffort ?? null,
+      model: effective.codexWorker?.model ?? envConfig[`${envConfig.workerRuntime}Model` as const] ?? null,
+      effort: effective.codexWorker?.effort ?? envConfig[`${envConfig.workerRuntime}Effort` as const] ?? null,
     },
     agyReviewer: {
-      model: effective.agyReviewer?.model ?? envConfig.agyModel ?? null,
-      effort: effective.agyReviewer?.effort ?? envConfig.agyEffort ?? null,
+      model: effective.agyReviewer?.model ?? envConfig[`${envConfig.reviewerRuntime}Model` as const] ?? null,
+      effort: effective.agyReviewer?.effort ?? envConfig[`${envConfig.reviewerRuntime}Effort` as const] ?? null,
     },
   };
 }
@@ -1370,11 +1371,12 @@ export async function createWorkflowServer(
 
         if (subRoute === "park" && req.method === "POST") {
           const run = session.snapshot;
-          if (run.runStatus !== "paused" || !run.isolate) {
+          if (run.runStatus !== "paused" || !run.isolate || !run.pendingInterrupt) {
             return sendJson(res, 409, {
-              error: "Only a paused isolated task can be parked.",
+              error: "Only an isolated task waiting for a decision can be parked.",
             });
           }
+          const interrupt = run.pendingInterrupt;
           let body: unknown = {};
           try {
             const raw = await readJsonBody(req);
@@ -1393,6 +1395,8 @@ export async function createWorkflowServer(
               issues: formatZodIssues(parsed.error),
             });
           }
+          if (run.runStatus !== "paused" || run.pendingInterrupt !== interrupt)
+            return sendJson(res, 409, { error: "This decision has already been handled." });
           run.parked = true;
           run.parkedReason = parsed.data.reason;
           run.updatedAt = new Date().toISOString();
@@ -1438,11 +1442,16 @@ export async function createWorkflowServer(
           }
           const clearParked = () => {
             if (session!.snapshot.parked) {
+              if (!nextTask(sessions.values(), session!.snapshot.queueId, session)) {
+                sendJson(res, 409, { error: "No compatible queue slot available. This task remains parked." });
+                return false;
+              }
               session!.snapshot.parked = false;
               delete session!.snapshot.parkedReason;
               session!.snapshot.unparkedAt = new Date().toISOString();
               store.save(session!.snapshot);
             }
+            return true;
           };
           const pendingType = session.snapshot.pendingInterrupt.type;
           if(pending.type==="ci"){
@@ -1456,7 +1465,7 @@ export async function createWorkflowServer(
             catch(e){return sendJson(res,e instanceof z.ZodError?400:409,{error:"Provide current CI evidence for the reviewed commit."});}
             if(session.snapshot.pendingInterrupt!==pending || session.snapshot.runStatus!=="paused")
               return sendJson(res,409,{error:"CI decision already handled."});
-            clearParked();
+            if (!clearParked()) return;
             session.execution=executeRun(session,new Command({resume:choice}));
             return sendJson(res,202,{threadId,status:"running"});
           }
@@ -1467,7 +1476,7 @@ export async function createWorkflowServer(
               return sendJson(res,409,{error:"The question has changed. Refresh the run."});
             try{applyChoice(session.snapshot.state.clarification!,parsed.data);}
             catch{return sendJson(res,400,{error:"Invalid answer or revision target"});}
-            clearParked();
+            if (!clearParked()) return;
             await new Promise<void>((resolve,reject)=>{
               session.execution=executeRun(session,new Command({resume:parsed.data}),resolve);
               session.execution.then(resolve,reject);
@@ -1503,7 +1512,7 @@ export async function createWorkflowServer(
             return;
           }
 
-          clearParked();
+          if (!clearParked()) return;
 
           session.execution = executeRun(
             session,

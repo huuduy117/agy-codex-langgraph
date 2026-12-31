@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { EnvConfig } from "./env.js";
 import type { PerAgentOverrides } from "../adapters/types.js";
 
 export const TASK_TIERS = [
@@ -112,26 +113,30 @@ function mergeOverrides(
   return merged;
 }
 
-export function mergeTierTables(custom?: TierTable): ResolvedTierTable {
-  return {
-    mechanical: mergeOverrides(
-      DEFAULT_MODEL_TIERS.mechanical,
-      custom?.mechanical
-    ),
-    normal: mergeOverrides(DEFAULT_MODEL_TIERS.normal, custom?.normal),
-    hard: mergeOverrides(DEFAULT_MODEL_TIERS.hard, custom?.hard),
-    critical: mergeOverrides(DEFAULT_MODEL_TIERS.critical, custom?.critical),
-  };
+type Runtimes = Pick<EnvConfig, "workerRuntime" | "reviewerRuntime">;
+
+export function mergeTierTables(custom?: TierTable, runtimes?: Runtimes): ResolvedTierTable {
+  const table = {} as ResolvedTierTable;
+  for (const tier of TASK_TIERS) {
+    const preset = mergeOverrides(DEFAULT_MODEL_TIERS[tier], custom?.[tier]);
+    // The built-in tiers only define AGY and Codex models.
+    if (runtimes?.reviewerRuntime === "codex") preset.agyReviewer = preset.codexWorker;
+    if (runtimes?.reviewerRuntime === "claude") delete preset.agyReviewer;
+    if (runtimes?.workerRuntime === "claude") delete preset.codexWorker;
+    table[tier] = preset;
+  }
+  return table;
 }
 
 export function resolveTierAgentConfigs(
   tier: TaskTier | undefined,
   explicit?: PerAgentOverrides,
-  customTable?: TierTable
+  customTable?: TierTable,
+  runtimes?: Runtimes
 ): PerAgentOverrides {
   if (!tier) {
     return explicit ?? {};
   }
-  const table = mergeTierTables(customTable);
+  const table = mergeTierTables(customTable, runtimes);
   return mergeOverrides(table[tier], explicit);
 }

@@ -177,14 +177,17 @@ export function SingleAgentConfigEditor({
   compact = false,
 }: SingleAgentConfigEditorProps) {
   const meta = AGENT_DISPLAY_META[agentKey];
-  const section =
-    meta.provider === "agy" ? catalog?.agy ?? null : catalog?.codex ?? null;
+  const provider = agentKey === "codexWorker" ? catalog?.workerRuntime ?? "codex"
+    : agentKey === "agyReviewer" ? catalog?.reviewerRuntime ?? "agy" : "agy";
+  const title = provider === meta.provider ? meta.title
+    : `${provider === "claude" ? "Claude" : "Codex"} ${agentKey === "codexWorker" ? "Worker" : "Reviewer"}`;
+  const section = catalog?.[provider];
   const models = section?.models ?? [];
   const allEfforts = section?.efforts ?? DEFAULT_EFFORT_OPTIONS;
   const isKnownModel =
     value.model === "" || models.some((m) => m.id === value.model);
 
-  const isAgy = meta.provider === "agy";
+  const isAgy = provider === "agy";
   const isOrchestrator = isAgy && isAgyOrchestratorModel(value.model);
   const agyTier = isAgy ? parseAgyModelTier(value.model) : null;
 
@@ -252,7 +255,7 @@ export function SingleAgentConfigEditor({
         <div className="agent-cfg-title-row">
           {renderIcon()}
           <div>
-            <div className="agent-cfg-title">{meta.title}</div>
+            <div className="agent-cfg-title">{title}</div>
             {!compact ? (
               <div className="agent-cfg-sub">{meta.subtitle}</div>
             ) : null}
@@ -263,7 +266,7 @@ export function SingleAgentConfigEditor({
             <button
               type="button"
               className="logs-action"
-              title={`Reset ${meta.title} to default`}
+              title={`Reset ${title} to default`}
               onClick={() => {
                 setCustomMode(false);
                 onChange({ model: "", effort: "" });
@@ -298,7 +301,7 @@ export function SingleAgentConfigEditor({
           </label>
           <select
             id={`model-select-${agentKey}`}
-            aria-label={`${meta.title} model`}
+            aria-label={`${title} model`}
             className="field-select"
             value={customMode ? "__custom__" : value.model}
             onChange={(e) => {
@@ -340,7 +343,7 @@ export function SingleAgentConfigEditor({
           </label>
           <select
             id={`effort-select-${agentKey}`}
-            aria-label={`${meta.title} effort`}
+            aria-label={`${title} effort`}
             className="field-select"
             disabled={isOrchestrator}
             value={effectiveEffortValue}
@@ -377,7 +380,7 @@ export function SingleAgentConfigEditor({
             className="field-input"
             style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}
             placeholder={
-              meta.provider === "agy" ? "gemini-4-neon-xhigh" : "gpt-6.3-astra"
+              models[0]?.id ?? "Model ID"
             }
             value={value.model}
             onChange={(e) => onChange({ model: e.target.value })}

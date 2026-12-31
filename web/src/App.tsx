@@ -8,7 +8,7 @@ import {
   Settings,
 
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   clearRunLogs,
   createRun,
@@ -103,9 +103,9 @@ function loadStoredWorkspaces(): SavedWorkspace[] {
   }
 }
 
-function loadStoredAgentConfigs(): AgentConfigsDraft {
+function loadStoredAgentConfigs(key: string): AgentConfigsDraft {
   try {
-    const raw = localStorage.getItem(AGENT_CONFIGS_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return EMPTY_AGENT_CONFIGS;
     const parsed = JSON.parse(raw) as Partial<AgentConfigsDraft>;
     return {
@@ -180,9 +180,8 @@ export function App() {
   const [workspaceInspections, setWorkspaceInspections] = useState<
     Record<string, WorkspaceInspection>
   >({});
-  const [agentConfigs, setAgentConfigs] = useState<AgentConfigsDraft>(() =>
-    loadStoredAgentConfigs()
-  );
+  const agentConfigKey = useRef<string | null>(null);
+  const [agentConfigs, setAgentConfigs] = useState<AgentConfigsDraft>(EMPTY_AGENT_CONFIGS);
   const [runtimeSettings, setRuntimeSettings] = useState<RuntimeSettingsDraft>(
     () => loadStoredRuntimeSettings()
   );
@@ -227,10 +226,9 @@ export function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(
-        AGENT_CONFIGS_STORAGE_KEY,
-        JSON.stringify(agentConfigs)
-      );
+      if (agentConfigKey.current) {
+        localStorage.setItem(agentConfigKey.current, JSON.stringify(agentConfigs));
+      }
     } catch {
       // Ignore storage quota errors
     }
@@ -266,6 +264,15 @@ export function App() {
     setRefreshingModels(true);
     try {
       const catalog = await fetchModelCatalog(forceRefresh);
+      const worker = catalog.workerRuntime ?? "codex";
+      const reviewer = catalog.reviewerRuntime ?? "agy";
+      const key = worker === "codex" && reviewer === "agy"
+        ? AGENT_CONFIGS_STORAGE_KEY
+        : `${AGENT_CONFIGS_STORAGE_KEY}:${worker}:${reviewer}`;
+      if (agentConfigKey.current !== key) {
+        agentConfigKey.current = key;
+        setAgentConfigs(loadStoredAgentConfigs(key));
+      }
       setModelCatalog(catalog);
     } catch {
       // Ignore transient model discovery errors

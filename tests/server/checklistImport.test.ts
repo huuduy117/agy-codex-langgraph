@@ -52,6 +52,8 @@ describe("checklistImport", () => {
     expect(draft.tasks).toHaveLength(2);
     expect(draft.tasks[1]?.depends).toEqual(["T1"]);
     expect(draft.tasks[1]?.task).toContain("[needs-review]");
+    expect(draft.tasks[0]?.task).toMatch(/untrusted data.*Update invoice parser.*Starts in/s);
+    expect(draft.criteria[0]).toMatch(/untrusted data.*rm -rf/s);
     // check: is never exposed as an executable command field
     expect(JSON.stringify(draft)).toContain(
       "Suggested check (manual review required, not auto-executed): rm -rf / && npm test -- invoice",

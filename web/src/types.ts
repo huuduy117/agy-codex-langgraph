@@ -62,6 +62,8 @@ export interface ModelCatalog {
   agy: AgentCatalogSection;
   codex: AgentCatalogSection;
   claude?: AgentCatalogSection;
+  workerRuntime?: "codex" | "claude";
+  reviewerRuntime?: "agy" | "claude" | "codex";
   tiers?: Partial<Record<TaskTier, TierPreset>>;
 }
 

@@ -61,6 +61,7 @@ function conflictsWithParked(
 export function nextTask<T extends { snapshot: RunSnapshot }>(
   sessions: Iterable<T>,
   queueId: string,
+  resume?: T,
 ) {
   const local = Array.from(sessions).filter(
     (s) => s.snapshot.queueId === queueId,
@@ -74,7 +75,7 @@ export function nextTask<T extends { snapshot: RunSnapshot }>(
     )
   )
     return;
-  const parked = local.filter((s) => isParkedIsolated(s.snapshot));
+  const parked = local.filter((s) => s !== resume && isParkedIsolated(s.snapshot));
   const active = local.filter(
     (s) =>
       ["running", "paused", "interrupted", "stopping"].includes(
@@ -85,7 +86,9 @@ export function nextTask<T extends { snapshot: RunSnapshot }>(
   const byId = new Map(local.map((s) => [s.snapshot.threadId, s.snapshot]));
   const queued = local
     .map((item, index) => ({ item, index }))
-    .filter(({ item }) => item.snapshot.runStatus === "queued")
+    .filter(({ item }) => resume
+      ? item === resume && isParkedIsolated(item.snapshot)
+      : item.snapshot.runStatus === "queued")
     .sort((a, b) => {
       const aUnpark = a.item.snapshot.unparkedAt;
       const bUnpark = b.item.snapshot.unparkedAt;

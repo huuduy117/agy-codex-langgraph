@@ -69,7 +69,7 @@ Expected: FAIL tại các assertion kiểm tra nội dung prompt mới.
 Run: `npx vitest run tests/adapters/cliAdapters.test.ts --silent --reporter=dot`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/adapters/agyCliAdapter.ts src/adapters/codexCliAdapter.ts tests/adapters/cliAdapters.test.ts
@@ -131,7 +131,7 @@ Run: `npx vitest run tests/server/workspaceAndModels.test.ts --silent --reporter
 Then run: `npx vitest run tests/config/env.test.ts --silent --reporter=dot`
 Expected: PASS cả hai file.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/config/modelTiers.ts src/config/env.ts src/server/modelCatalog.ts src/server/epic.ts src/adapters/factory.ts web/src/types.ts web/src/components/AgentConfigControls.tsx tests/server/workspaceAndModels.test.ts tests/config/env.test.ts
@@ -175,7 +175,7 @@ Expected: FAIL tại test chặn `slots: 2` cho task manual-only.
 Run: `npx vitest run tests/server/dependencies.test.ts --silent --reporter=dot`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/adapters/agyCliAdapter.ts src/server/epic.ts tests/server/dependencies.test.ts
@@ -236,7 +236,7 @@ Run: `npx vitest run tests/server/dependencies.test.ts --silent --reporter=dot`
 Then run: `npx vitest run tests/server/server.test.ts --silent --reporter=dot`
 Expected: PASS cả hai file.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/server/runQueue.ts src/server.ts web/src/types.ts web/src/components/StudioPanel.tsx web/src/components/EpicView.tsx tests/server/dependencies.test.ts tests/server/server.test.ts
@@ -294,7 +294,7 @@ Run: `npx vitest run tests/nodes/projectRules.test.ts --silent --reporter=dot`
 Then run: `npx vitest run tests/server/dependencies.test.ts --silent --reporter=dot`
 Expected: PASS cả hai file.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/nodes/lessons.ts src/state/schemas.ts src/adapters/types.ts src/adapters/agyCliAdapter.ts src/adapters/codexCliAdapter.ts src/server.ts tests/nodes/projectRules.test.ts tests/server/dependencies.test.ts
@@ -346,7 +346,7 @@ Expected: FAIL (module chưa tồn tại).
 Run: `npx vitest run tests/server/checklistImport.test.ts --silent --reporter=dot`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/server/checklistImport.ts src/server.ts web/src/components/EpicView.tsx src/cli.ts tests/server/checklistImport.test.ts
@@ -408,7 +408,7 @@ Run: `npx vitest run tests/adapters/cliAdapters.test.ts --silent --reporter=dot`
 Then run: `npx vitest run tests/config/env.test.ts --silent --reporter=dot`
 Expected: PASS cả hai file.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/adapters/claudeCliAdapter.ts src/adapters/factory.ts src/adapters/types.ts src/config/env.ts .env.example src/server/modelCatalog.ts src/index.ts tests/adapters/cliAdapters.test.ts tests/config/env.test.ts
@@ -416,6 +416,21 @@ git commit -m "feat(adapters): add ClaudeCliAdapter for cross-runtime worker and
 ```
 
 ---
+
+## Phase 4: Củng cố an toàn và kiểm thử hồi quy
+
+- [x] **4.1. Resume task parked.** Dùng chung quy tắc của scheduler ngay trước khi resume. Trả 409 và giữ nguyên interrupt, trạng thái parked nếu hết slot hoặc có xung đột. Không lưu câu trả lời để tự phát lại.
+- [x] **4.2. Model theo runtime.** Đồng bộ factory, snapshot và preset UI. Ưu tiên override thủ công, sau đó preset phù hợp runtime và mặc định của runtime. Giữ cấu hình Codex Worker + AGY Reviewer hiện tại.
+- [x] **4.3. Checklist untrusted.** Gắn nhãn dữ liệu không tin cậy cho tiêu đề, chi tiết và tiêu chí. Giữ check dạng văn bản và phạm vi file do người dùng chọn.
+- [x] **4.4. Regression.** Kiểm tra park qua HTTP, restart SQLite, từ chối resume khi đầy, xung đột, routing đa runtime và checklist chứa chỉ dẫn giả. Dùng mock và DB tạm.
+- [x] **4.5. Handoff.** Đồng bộ checkbox và commit cũ, ghi rõ bằng chứng test, CI và phần còn chờ xác minh.
+
+### Bằng chứng và giới hạn xác minh
+
+- Phase 1 đã commit trong `d94985f` và `2fe30c4`, Phase 2 trong `e200104`, Phase 3 trong `0100b63`. Một số task dùng chung commit. [CI của 0100b63](https://github.com/huuduy117/agy-codex-langgraph/actions/runs/52892486528) đã đạt trước Phase 4.
+- Phase 4 đã triển khai tại workspace. Claude dùng cấu hình Claude hoặc override thủ công. Codex Reviewer dùng preset Codex. Studio lưu override theo cặp runtime, giữ khóa cũ cho Codex Worker và AGY Reviewer.
+- Đã chạy `vitest run tests/server/server.test.ts -t 'isolated park|runtime defaults' --silent --reporter=dot` với 2 ca đạt và 18 ca ngoài bộ lọc. Kiểm tra park, restart, resume và snapshot routing bằng mock. Sau đó bổ sung điều kiện park cần có interrupt và tách cấu hình trình duyệt.
+- Còn chờ CI cho diff cuối cùng, gồm test scheduler, checklist, model tiers, build, lint, format và browser regression. Chưa chạy CLI model thật.
 
 ## Verification & Handoff
 

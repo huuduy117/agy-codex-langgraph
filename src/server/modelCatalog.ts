@@ -81,6 +81,8 @@ export interface ModelCatalogResponse {
   agy: AgentCatalogSection;
   codex: AgentCatalogSection;
   claude: AgentCatalogSection;
+  workerRuntime: EnvConfig["workerRuntime"];
+  reviewerRuntime: EnvConfig["reviewerRuntime"];
   tiers: ResolvedTierTable;
 }
 
@@ -321,7 +323,9 @@ export function createModelCatalogService(
         ]),
         efforts: EFFORT_LEVELS,
       },
-      tiers: mergeTierTables(options.envConfig.modelTiers),
+      workerRuntime: options.envConfig.workerRuntime,
+      reviewerRuntime: options.envConfig.reviewerRuntime,
+      tiers: mergeTierTables(options.envConfig.modelTiers, options.envConfig),
     };
   };
 

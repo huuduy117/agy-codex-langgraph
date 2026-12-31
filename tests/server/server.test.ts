@@ -409,6 +409,47 @@ async function post(base: string, endpoint: string, body: object = {}) {
   });
 }
 
+it("persists an isolated park through HTTP and SQLite restart", async () => {
+  const { integrationFixture } = await import("./integrationFixture.js");
+  const fixture = await integrationFixture(await tempWorkspace());
+  let srv = await fixture.start();
+  servers.push(srv);
+  const { threadId } = await (await post(srv.baseUrl, "runs", {
+    task: "Update a.ts", repoPath: fixture.root, dryRun: false, autoApprovePlan: false,
+  })).json();
+  const endpoint = "runs/" + threadId;
+  const paused = await waitForRunStatus(srv.baseUrl, threadId, ["paused"]);
+  expect(paused.pendingInterrupt?.type).toBe("plan_approval");
+  expect((await post(srv.baseUrl, endpoint + "/park", { reason: "design" })).status).toBe(200);
+  await servers.pop()!.close();
+  srv = await fixture.start();
+  servers.push(srv);
+  expect(await waitForRunStatus(srv.baseUrl, threadId, ["paused"])).toMatchObject({
+    parked: true, parkedReason: "design", pendingInterrupt: paused.pendingInterrupt,
+  });
+  expect((await post(srv.baseUrl, endpoint + "/resume", { action: "approve" })).status).toBe(202);
+  expect(await waitForRunStatus(srv.baseUrl, threadId, ["paused"], 15000)).toMatchObject({
+    parked: false, unparkedAt: expect.any(String),
+  });
+}, 30000);
+
+it("uses runtime defaults and compatible tiers in snapshots", async () => {
+  const { baseUrl } = await startTestServer({ envConfig: loadEnvConfig({
+    WORKER_RUNTIME: "claude", REVIEWER_RUNTIME: "codex",
+    CLAUDE_MODEL: "sonnet", CLAUDE_EFFORT: "high",
+    AGY_MODEL: "gemini-default", CODEX_MODEL: "codex-default",
+  }) });
+  const create = async (extra: object) => (await (await post(baseUrl, "runs", {
+    task: "Routing", dryRun: true, ...extra,
+  })).json()).run.agentConfigs;
+  expect(await create({})).toMatchObject({
+    codexWorker: { model: "sonnet", effort: "high" }, agyReviewer: { model: "codex-default" },
+  });
+  expect(await create({ tier: "hard", agentConfigs: { codexWorker: { model: "opus" } } })).toMatchObject({
+    codexWorker: { model: "opus", effort: "high" }, agyReviewer: { model: "gpt-5.4", effort: "xhigh" },
+  });
+});
+
 async function tempWorkspace() {
   const dir = await mkdtemp(path.join(os.tmpdir(), "studio-"));
   tempDirs.push(dir);

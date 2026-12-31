@@ -225,6 +225,17 @@ it("restricts slots: 2 to tasks with automated verification and preserves option
 });
 
 it("allows parked isolated tasks to unblock independent isolated work while preserving conflicts and unpark priority", () => {
+  const parked = job("parked");
+  parked.snapshot.runStatus = "paused";
+  parked.snapshot.parked = true;
+  const first = job("first"), second = job("second");
+  first.snapshot.runStatus = second.snapshot.runStatus = "running";
+  expect(nextTask([parked, first, second], "ws", parked)).toBeUndefined();
+  expect(nextTask([parked, first], "ws", parked)).toBe(parked);
+  first.snapshot.epic!.files = ["PARKED.ts"];
+  expect(nextTask([parked, first], "ws", parked)).toBeUndefined();
+  expect(parked.snapshot.parked).toBe(true);
+
   // Case 1: independent isolated paused+parked A (even with slots: 1) does not block isolated queued B
   const a = job("A");
   a.snapshot.epic!.slots = 1;

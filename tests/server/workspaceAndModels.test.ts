@@ -266,6 +266,13 @@ describe("modelCatalog", () => {
     });
     expect(merged.hard).toEqual(DEFAULT_MODEL_TIERS.hard);
 
+    const runtimes = loadEnvConfig({ WORKER_RUNTIME: "claude", REVIEWER_RUNTIME: "claude" });
+    expect(mergeTierTables(undefined, runtimes).hard).toEqual({
+      agyPlanner: DEFAULT_MODEL_TIERS.hard.agyPlanner,
+    });
+    expect(resolveTierAgentConfigs("hard", { agyReviewer: { model: "opus" } }, undefined, runtimes))
+      .toEqual({ agyPlanner: DEFAULT_MODEL_TIERS.hard.agyPlanner, agyReviewer: { model: "opus" } });
+
     const seenArgs: string[][] = [];
     const bundle = createAdapters(loadEnvConfig({}), {
       tier: "hard",

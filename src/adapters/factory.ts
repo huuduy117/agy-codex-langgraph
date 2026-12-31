@@ -56,7 +56,8 @@ export function createAdapters(
   const effectiveAgentConfigs = resolveTierAgentConfigs(
     options.tier,
     options.agentConfigs,
-    options.modelTiers ?? config.modelTiers
+    options.modelTiers ?? config.modelTiers,
+    config
   );
   const plannerModel = effectiveAgentConfigs.agyPlanner?.model ?? config.agyModel;
   const plannerEffort =
